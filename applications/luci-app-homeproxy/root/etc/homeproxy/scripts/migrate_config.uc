@@ -8,7 +8,7 @@
 'use strict';
 
 import { cursor } from 'uci';
-import { isEmpty, parseURL } from 'homeproxy';
+import { isEmpty, parseURL, validation } from 'homeproxy';
 
 const uci = cursor();
 
@@ -48,6 +48,16 @@ if (github_token) {
 	uci.set(uciconfig, ucimain, 'github_token', github_token);
 	uci.delete(uciconfig, uciinfra, 'github_token')
 }
+
+/* ntp_server was introduced */
+if (!uci.get(uciconfig, uciinfra, 'ntp_server'))
+	uci.set(uciconfig, uciinfra, 'ntp_server', 'nil');
+
+/* sniff_override was deprecated in sb 1.11 */
+if (!isEmpty(uci.get(uciconfig, uciinfra, 'sniff_override')))
+	uci.delete(uciconfig, uciinfra, 'sniff_override');
+if (!isEmpty(uci.get(uciconfig, ucirouting, 'sniff_override')))
+	uci.delete(uciconfig, ucirouting, 'sniff_override');
 
 /* tun_gso was deprecated in sb 1.11 */
 if (!isEmpty(uci.get(uciconfig, uciinfra, 'tun_gso')))
@@ -90,6 +100,10 @@ if (default_dns_server === 'block-dns') {
 	uci.set(uciconfig, '_migration_dns_final_block', 'action', 'reject');
 	uci.set(uciconfig, ucidns, 'default_server', 'default-dns');
 }
+
+/* independent_cache was deprecated in sb 1.14 */
+if (!isEmpty(uci.get(uciconfig, ucidns, 'independent_cache')))
+	uci.delete(uciconfig, ucidns, 'independent_cache');
 
 const dns_server_migration = {};
 /* DNS servers options */
