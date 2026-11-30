@@ -113,7 +113,7 @@ local settings = outbound:new()
 settings:handleIndex(server.v2ray_protocol)
 local Xray = {
 	log = {
-		-- error = "/var/ssrplus.log",
+		error = "/var/log/xray_error.log",
 		loglevel = "warning"
 	},
 	-- 传入连接
@@ -214,14 +214,18 @@ local Xray = {
 				permit_without_stream = (server.permit_without_stream == "1") and true or nil,
 				initial_windows_size = tonumber(server.initial_windows_size) or nil
 			} or nil,
-			-- [SSR-KEEPALIVE] 防止 CGNAT/防火墙因空闲超时断开长连接
-			-- tcpKeepAliveIdle: 连接空闲多少秒后开始发心跳（60秒）
-			-- tcpKeepAliveInterval: 心跳探测间隔（30秒）
-			-- 确保 CGNAT NAT 映射不被运营商静默删除
+			-- [SSR-KEEPALIVE + MARK]
+			-- mark = 16384 (0x4000): bypasses SS_SPEC_WAN_AC / SS_SPEC_TPROXY
+			-- so Xray outbound never self-loops even when node domain has
+			-- multiple A records, CDN rotation, or stale boot-time IP cache.
+			-- tcpKeepAliveIdle/Interval prevents CGNAT silent idle timeout.
 			sockopt = (server.transport ~= "quic" and server.transport ~= "wireguard") and {
+				mark = 16384,
 				tcpKeepAliveIdle = 60,
 				tcpKeepAliveInterval = 30
-			} or nil
+			} or {
+				mark = 16384
+			}
 		},
 		mux = (server.mux == "1" and server.transport ~= "grpc") and {
 			-- mux

@@ -7,8 +7,35 @@
 # See /LICENSE for more information.
 #
 TAG="_SS_SPEC_RULE_"                                  # comment tag
-IPT="iptables -t nat"                                 # alias of iptables
+IPT="iptables -t nat"                                 # alias of iptables (wrapper adds -w 10)
 FWI=$(uci get firewall.shadowsocksr.path 2>/dev/null) # firewall include file
+BOOT_DIAG_LOG="/var/log/boot_net_diag.log"
+
+iptables() {
+	command iptables -w 10 "$@"
+}
+
+diag_log() {
+	local up
+	up=$(awk '{print $1}' /proc/uptime 2>/dev/null || echo "0")
+	mkdir -p /var/log 2>/dev/null
+	echo "[$(date '+%Y-%m-%d %H:%M:%S')][+${up}s][ssr-rules] $*" >> "$BOOT_DIAG_LOG" 2>/dev/null
+}
+
+resolve_ifname() {
+	local name="$1"
+	local ifn=""
+	ifn=$(ubus call "network.interface.$name" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+	[ -n "$ifn" ] || ifn=$(ubus call "network.interface.$name" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
+	[ -n "$ifn" ] || ifn=$(uci -P /var/state get "network.$name.ifname" 2>/dev/null)
+	[ -n "$ifn" ] || ifn=$(uci -P /var/state get "network.$name.device" 2>/dev/null)
+	[ -n "$ifn" ] || ifn=$(uci -q get "network.$name.device" 2>/dev/null)
+	[ -n "$ifn" ] || ifn=$(uci -q get "network.$name.ifname" 2>/dev/null)
+	if [ -z "$ifn" ] && [ -d "/sys/class/net/$name" ]; then
+		ifn="$name"
+	fi
+	echo "$ifn"
+}
 usage() {
 	cat <<-EOF
 		Usage: ssr-rules [options]
@@ -84,6 +111,8 @@ flush_r() {
 ipset_r() {
 	[ -f "$IGNORE_LIST" ] && /usr/share/shadowsocksr/chinaipset.sh $IGNORE_LIST
 	$IPT -N SS_SPEC_WAN_AC
+	# Bypass proxy core outbound sockets marked with 0x4000 (prevents self-loop on CDN/multi-IP domains)
+	$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN
 	$IPT -I SS_SPEC_WAN_AC -p tcp ! --dport 53 -d $server -j RETURN
 	ipset -N gmlan hash:net 2>/dev/null
 	for ip in $LAN_GM_IP; do ipset -! add gmlan $ip; done
@@ -189,11 +218,20 @@ ac_rule() {
 	if [ -z "$Interface" ]; then
 		$IPT -I PREROUTING 1 -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
 	else
+		local added_if=0
 		for name in $Interface; do
-			local IFNAME=$(uci -P /var/state get network.$name.ifname 2>/dev/null)
-			[ -z "$IFNAME" ] && IFNAME=$(uci -P /var/state get network.$name.device 2>/dev/null)
-			[ -n "$IFNAME" ] && $IPT -I PREROUTING 1 ${IFNAME:+-i $IFNAME} -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
+			local IFNAME=$(resolve_ifname "$name")
+			if [ -n "$IFNAME" ]; then
+				$IPT -I PREROUTING 1 -i "$IFNAME" -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
+				added_if=$((added_if + 1))
+			else
+				diag_log "WARN: ac_rule could not resolve interface '$name'"
+			fi
 		done
+		if [ "$added_if" -eq 0 ]; then
+			diag_log "WARN: ac_rule resolved 0 interfaces from [$Interface], falling back to global PREROUTING"
+			$IPT -I PREROUTING 1 -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
+		fi
 	fi
 
 	case "$OUTPUT" in
@@ -206,6 +244,7 @@ ac_rule() {
 			$(gen_spec_iplist | sed -e "s/^/add ssr_gen_router /")
 		EOF
 		$IPT -N SS_SPEC_ROUTER && \
+		$IPT -A SS_SPEC_ROUTER -m mark --mark 0x4000/0x4000 -j RETURN && \
 		$IPT -A SS_SPEC_ROUTER -m set --match-set ssr_gen_router dst -j RETURN && \
 		$IPT -A SS_SPEC_ROUTER -j SS_SPEC_WAN_FW
 		$IPT -I OUTPUT 1 -p tcp -m comment --comment "$TAG" -j SS_SPEC_ROUTER
@@ -216,10 +255,12 @@ ac_rule() {
 
 tp_rule() {
 	[ -n "$TPROXY" ] || return 0
-	ip rule add fwmark 0x8000/0x8000 table 100
-	ip route add local 0.0.0.0/0 dev lo table 100
+	ip rule show 2>/dev/null | grep -q "fwmark 0x8000/0x8000.*lookup 100" || \
+		ip rule add fwmark 0x8000/0x8000 table 100
+	ip route replace local 0.0.0.0/0 dev lo table 100
 	local ipt="iptables -t mangle"
 	$ipt -N SS_SPEC_TPROXY
+	$ipt -A SS_SPEC_TPROXY -m mark --mark 0x4000/0x4000 -j RETURN
 	$ipt -A SS_SPEC_TPROXY -p udp --dport 53 -j RETURN
 	$ipt -A SS_SPEC_TPROXY -p udp -d 0.0.0.0/8 -j RETURN
 	$ipt -A SS_SPEC_TPROXY -p udp -d 10.0.0.0/8 -j RETURN
@@ -237,15 +278,15 @@ tp_rule() {
 	router)
 		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set ss_spec_wan_ac dst -j RETURN
 		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 80 -j REJECT
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 443 -j REJECT
+		$ipt -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
+		$ipt -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
 		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set ! --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set ! --match-set ss_spec_wan_ac dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
 	gfw)
 		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 80 -j REJECT
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 443 -j REJECT
+		$ipt -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
+		$ipt -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
 		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set gfwlist dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set ! --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
@@ -261,11 +302,20 @@ tp_rule() {
 	if [ -z "$Interface" ]; then
 		$ipt -I PREROUTING 1 -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
 	else
+		local added_if=0
 		for name in $Interface; do
-			local IFNAME=$(uci -P /var/state get network.$name.ifname 2>/dev/null)
-			[ -z "$IFNAME" ] && IFNAME=$(uci -P /var/state get network.$name.device 2>/dev/null)
-			[ -n "$IFNAME" ] && $ipt -I PREROUTING 1 ${IFNAME:+-i $IFNAME} -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
+			local IFNAME=$(resolve_ifname "$name")
+			if [ -n "$IFNAME" ]; then
+				$ipt -I PREROUTING 1 -i "$IFNAME" -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
+				added_if=$((added_if + 1))
+			else
+				diag_log "WARN: tp_rule could not resolve interface '$name'"
+			fi
 		done
+		if [ "$added_if" -eq 0 ]; then
+			diag_log "WARN: tp_rule resolved 0 interfaces from [$Interface], falling back to global PREROUTING"
+			$ipt -I PREROUTING 1 -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
+		fi
 	fi
 	return $?
 }
@@ -307,13 +357,36 @@ gen_include() {
 		iptables-save -t $1 | grep SS_SPEC_ | sed -e "s/^-A \(OUTPUT\|PREROUTING\)/-I \1 1/"
 		echo 'COMMIT'
 	}
-	cat <<-EOF >>$FWI
-		iptables-save -c | grep -v "SS_SPEC" | iptables-restore -c
-		iptables-restore -n <<-EOT
-		$(extract_rules nat)
-		$(extract_rules mangle)
-		EOT
+	local tmp_fwi="${FWI}.tmp.$$"
+	cat <<-EOF >"$tmp_fwi"
+		#!/bin/sh
+		mkdir -p /var/lock /var/log 2>/dev/null
+		(
+			_w=0
+			while ! flock -xn 9 2>/dev/null; do
+				_w=\$((_w + 1))
+				if [ "\$_w" -ge 15 ]; then
+					logger -t ssr-include "WARN: lock timeout on firewall reload"
+					exit 0
+				fi
+				sleep 1
+			done
+			iptables-save -c | grep -v "SS_SPEC" | iptables-restore -w -c
+			iptables-restore -w -n <<-EOT
+			$(extract_rules nat)
+			$(extract_rules mangle)
+			EOT
+			rc=\$?
+			if iptables -w 10 -t mangle -L SS_SPEC_TPROXY -n >/dev/null 2>&1; then
+				ip rule show 2>/dev/null | grep -q "fwmark 0x8000/0x8000.*lookup 100" || ip rule add fwmark 0x8000/0x8000 table 100
+				ip route replace local 0.0.0.0/0 dev lo table 100
+			fi
+			logger -t ssr-include "reloaded SS_SPEC rules rc=\$rc"
+			echo "[\$(date '+%Y-%m-%d %H:%M:%S')][ssr-include] reloaded SS_SPEC rules rc=\$rc" >> /var/log/boot_net_diag.log 2>/dev/null
+		) 9>/var/lock/ssr_include.lock
 	EOF
+	mv -f "$tmp_fwi" "$FWI"
+	chmod +x "$FWI" 2>/dev/null || true
 	return 0
 }
 
@@ -422,5 +495,10 @@ esac
 
 flush_r && fw_rule && ipset_r && ac_rule && tp_rule && gen_include
 RET=$?
-[ "$RET" = 0 ] || loger 3 "Start failed!"
+if [ "$RET" = 0 ]; then
+	diag_log "ssr-rules applied OK: server=$server local_port=$local_port mode=$RUNMODE tproxy=${TPROXY:-0} iface=[$Interface]"
+else
+	loger 3 "Start failed! (rc=$RET server=$server local_port=$local_port mode=$RUNMODE)"
+	diag_log "ERROR: ssr-rules failed rc=$RET server=$server local_port=$local_port mode=$RUNMODE iface=[$Interface]"
+fi
 exit $RET

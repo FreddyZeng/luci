@@ -1,0 +1,75 @@
+#!/bin/sh
+# Self-heal SSR Plus+ when WAN comes up after boot (e.g. slow PPPoE dial-up)
+# or when a dynamic/CDN node IP changed while WAN was down.
+[ "$ACTION" = "ifup" ] || exit 0
+
+case "$INTERFACE" in
+	wan|wan[0-9]|wan_[0-9]|wwan*)
+		;;
+	*)
+		exit 0
+		;;
+esac
+
+BOOT_DIAG_LOG="/var/log/boot_net_diag.log"
+log_diag() {
+	local up
+	up=$(awk '{print $1}' /proc/uptime 2>/dev/null || echo "0")
+	mkdir -p /var/log 2>/dev/null
+	echo "[$(date '+%Y-%m-%d %H:%M:%S')][+${up}s][ssr-hotplug] $*" >> "$BOOT_DIAG_LOG" 2>/dev/null
+	logger -t ssr-hotplug "$*" 2>/dev/null || true
+}
+
+GLOBAL_SERVER="$(uci -q get shadowsocksr.@global[0].global_server)"
+if [ -z "$GLOBAL_SERVER" ] || [ "$GLOBAL_SERVER" = "nil" ]; then
+	exit 0
+fi
+
+# Skip during early boot before rc.d reaches S99shadowsocksr (avoid double start)
+UPTIME_SEC="$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)"
+if [ "$UPTIME_SEC" -lt 20 ] && [ ! -f /var/etc/shadowsocksr.include ]; then
+	log_diag "defer ifup iface=$INTERFACE (uptime=${UPTIME_SEC}s, S99shadowsocksr not yet completed)"
+	exit 0
+fi
+
+(
+	# Debounce slightly so firewall reload & mosdns ifup settle first
+	sleep 4
+	need_restart=""
+
+	if ! iptables -w 10 -t nat -S PREROUTING 2>/dev/null | grep -q "SS_SPEC_WAN_AC"; then
+		need_restart="missing_nat_prerouting"
+	fi
+
+	if [ -z "$need_restart" ]; then
+		if ! /bin/busybox ps -w 2>/dev/null | grep -v grep | grep -qE "ssr-retcp|xray|v2ray|trojan|naive|hysteria|tuic|redsocks2|ipt2socks"; then
+			need_restart="missing_proxy_process"
+		fi
+	fi
+
+	if [ -z "$need_restart" ]; then
+		host="$(uci -q get shadowsocksr.${GLOBAL_SERVER}.server)"
+		cached_ip="$(uci -q get shadowsocksr.${GLOBAL_SERVER}.ip)"
+		if [ -n "$host" ] && ! echo "$host" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+			live_ip="$(nslookup "$host" 119.29.29.29 2>/dev/null | awk '
+				/Address/ {
+					for (i=1; i<=NF; i++) {
+						if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i != "119.29.29.29" && $i != "127.0.0.1" && $i != "0.0.0.0") {
+							print $i; exit
+						}
+					}
+				}')"
+			if [ -n "$live_ip" ] && [ "$live_ip" != "$cached_ip" ]; then
+				need_restart="node_ip_changed(${cached_ip:-none}->${live_ip})"
+			fi
+		fi
+	fi
+
+	if [ -n "$need_restart" ]; then
+		log_diag "ifup iface=$INTERFACE dev=$DEVICE triggered SSR+ recovery: reason=$need_restart"
+		/etc/init.d/shadowsocksr restart
+	else
+		log_diag "ifup iface=$INTERFACE dev=$DEVICE: SSR+ healthy (nat+proc+ip ok), no restart needed"
+	fi
+) >/dev/null 2>&1 &
+exit 0

@@ -15,6 +15,7 @@ SERVICE_DAEMONIZE=1
 NAME=shadowsocksr
 LOCK_FILE=/var/lock/ssrplus.lock
 LOG_FILE=/var/log/ssrplus.log
+BOOT_DIAG_LOG=/var/log/boot_net_diag.log
 TMP_PATH=/var/etc/ssrplus
 TMP_BIN_PATH=$TMP_PATH/bin
 TMP_DNSMASQ_PATH=/tmp/dnsmasq.d/dnsmasq-ssrplus.d
@@ -72,25 +73,92 @@ uci_get_by_cfgid() {
 	echo ${ret:=$3}
 }
 
-get_host_ip() {
-	local host=$(uci_get_by_name $1 server)
-	local ip=$host
-	if [ -z "$(echo $host | grep -E "([0-9]{1,3}[\.]){3}[0-9]{1,3}")" ]; then
-		if [ "$host" == "${host#*:[0-9a-fA-F]}" ]; then
-			ip=$(resolveip -4 -t 3 $host | awk 'NR==1{print}')
-			[ -z "$ip" ] && ip=$(wget -q -O- http://119.29.29.29/d?dn=$host | awk -F ';' '{print $1}')
+is_ipv4() {
+	echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+}
+
+diag_log() {
+	local up
+	up=$(awk '{print $1}' /proc/uptime 2>/dev/null || echo "0")
+	mkdir -p /var/log 2>/dev/null
+	echo "[$(date '+%Y-%m-%d %H:%M:%S')][+${up}s][ssr-init] $*" >> "$BOOT_DIAG_LOG" 2>/dev/null
+	logger -t shadowsocksr "$*" 2>/dev/null || true
+}
+
+resolve_host_ipv4s() {
+	local host="$1"
+	local ips=""
+	ips=$(resolveip -4 -t 3 "$host" 2>/dev/null | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+	if [ -z "$ips" ]; then
+		ips=$(nslookup "$host" 119.29.29.29 2>/dev/null | awk '
+			/Address/ {
+				for (i=1; i<=NF; i++) {
+					if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i != "119.29.29.29" && $i != "127.0.0.1" && $i != "0.0.0.0") {
+						print $i
+					}
+				}
+			}')
+	fi
+	if [ -z "$ips" ]; then
+		ips=$(nslookup "$host" 223.5.5.5 2>/dev/null | awk '
+			/Address/ {
+				for (i=1; i<=NF; i++) {
+					if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i != "223.5.5.5" && $i != "127.0.0.1" && $i != "0.0.0.0") {
+						print $i
+					}
+				}
+			}')
+	fi
+	if [ -z "$ips" ]; then
+		if command -v curl >/dev/null 2>&1; then
+			ips=$(curl -s --connect-timeout 3 -m 5 "http://119.29.29.29/d?dn=$host" 2>/dev/null | tr ';' '\n' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+		else
+			ips=$(wget -q -T 5 -O- "http://119.29.29.29/d?dn=$host" 2>/dev/null | tr ';' '\n' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$')
 		fi
 	fi
-	[ -z "$ip" ] || uci_set_by_name $1 ip $ip
-	[ -n "$ip" ] || ip="$(uci_get_by_name $1 ip "ERROR")"
+	echo "$ips" | awk '!seen[$0]++'
+}
+
+get_host_ip() {
+	local host=$(uci_get_by_name $1 server)
+	local ip=""
+	local all_ips=""
+	if is_ipv4 "$host"; then
+		ip="$host"
+		all_ips="$host"
+	elif [ "$host" = "${host#*:[0-9a-fA-F]}" ]; then
+		all_ips=$(resolve_host_ipv4s "$host")
+		ip=$(echo "$all_ips" | awk 'NR==1{print}')
+	else
+		ip="$host"
+	fi
+
+	if is_ipv4 "$ip"; then
+		uci_set_by_name $1 ip "$ip"
+		mkdir -p "$TMP_PATH" 2>/dev/null
+		for extra_ip in $all_ips; do
+			is_ipv4 "$extra_ip" && echo "$extra_ip" >> "$TMP_PATH/extra_server_ips.txt"
+		done
+	else
+		local cached_ip="$(uci_get_by_name $1 ip "")"
+		if is_ipv4 "$cached_ip"; then
+			ip="$cached_ip"
+			diag_log "WARN: get_host_ip($host) live DNS failed, falling back to cached ip=$cached_ip"
+			echolog "警告：节点域名 $host 解析失败，暂用缓存 IP: $cached_ip"
+		else
+			ip="ERROR"
+			diag_log "ERROR: get_host_ip($host) live DNS failed and no valid cached IP"
+			echolog "错误：节点域名 $host 解析失败且无有效缓存 IP！"
+		fi
+	fi
 
 	local chinadns="$(uci_get_by_type global chinadns_forward)"
-	if [ -n "$chinadns" ] && [ "$ip" != "$host" ]; then
+	if [ -n "$chinadns" ] && [ "$ip" != "$host" ] && is_ipv4 "$ip"; then
 		grep -q "$host" "$TMP_DNSMASQ_PATH/chinadns_fixed_server.conf" 2>"/dev/null" || \
 			echo -e "address=/$host/$ip" >> "$TMP_DNSMASQ_PATH/chinadns_fixed_server.conf"
 	fi
 
-	echo $ip
+	echo "$ip"
 }
 
 clean_log() {
@@ -120,26 +188,30 @@ del_cron() {
 }
 
 set_lock() {
+	local wait_sec=0
+	mkdir -p /var/lock 2>/dev/null
 	exec 1000>"$LOCK_FILE"
-	flock -xn 1000
+	while ! flock -xn 1000 2>/dev/null; do
+		wait_sec=$((wait_sec + 1))
+		if [ "$wait_sec" -ge 45 ]; then
+			diag_log "ERROR: failed to acquire lock $LOCK_FILE within 45s"
+			echolog "错误：等待 ssrplus 锁超时(45s)，跳过本次并发调用"
+			return 1
+		fi
+		sleep 1
+	done
+	return 0
 }
 
 unset_lock() {
-	flock -u 1000
-	rm -rf "$LOCK_FILE"
+	# Do NOT rm $LOCK_FILE: unlinking an active flock file breaks mutual exclusion
+	# for other processes waiting on the previous inode.
+	flock -u 1000 2>/dev/null || true
 }
 
 unlock() {
-	failcount=1
-	while [ "$failcount" -le 10 ]; do
-		if [ -f "$LOCK_FILE" ]; then
-			failcount=$((failcount + 1))
-			sleep 1s
-			[ "$failcount" -ge 10 ] && unset_lock
-		else
-			break
-		fi
-	done
+	# Kept for backwards compatibility; polling flock -xn in set_lock handles serialization safely.
+	return 0
 }
 
 _exit() {
@@ -170,7 +242,7 @@ ln_start_bin() {
 		_exit 2
 	}
 	ulimit -n 1000000
-	${file_func:-echolog "  - ${ln_name}"} "$@" >/dev/null 2>&1 &
+	${file_func:-echolog "  - ${ln_name}"} "$@" >/dev/null 2>&1 1000>&- &
 }
 
 start_dns() {
@@ -739,7 +811,9 @@ check_server() {
 			else
 				uci_set_by_type global global_server $CFGID
 			fi
+			unset_lock
 			/etc/init.d/shadowsocksr restart
+			exit 0
 		fi
 	fi
 }
@@ -751,7 +825,7 @@ start_server() {
 		let server_count=server_count+1
 		if [ "$server_count" == "1" ]; then
 			if ! (iptables-save -t filter | grep SSR-SERVER-RULE >/dev/null); then
-				iptables -N SSR-SERVER-RULE && iptables -t filter -I INPUT -j SSR-SERVER-RULE
+				iptables -w 10 -N SSR-SERVER-RULE && iptables -w 10 -t filter -I INPUT -j SSR-SERVER-RULE
 			fi
 		fi
 		local type=$(uci_get_by_name $1 type)
@@ -767,8 +841,8 @@ start_server() {
 			echolog "Server:Socks5 Server$server_count Started!"
 			;;
 		esac
-		iptables -t filter -A SSR-SERVER-RULE -p tcp --dport $(uci_get_by_name $1 server_port) -j ACCEPT
-		iptables -t filter -A SSR-SERVER-RULE -p udp --dport $(uci_get_by_name $1 server_port) -j ACCEPT
+		iptables -w 10 -t filter -A SSR-SERVER-RULE -p tcp --dport $(uci_get_by_name $1 server_port) -j ACCEPT
+		iptables -w 10 -t filter -A SSR-SERVER-RULE -p udp --dport $(uci_get_by_name $1 server_port) -j ACCEPT
 		return 0
 	}
 	gen_serv_include() {
@@ -783,8 +857,8 @@ start_server() {
 			echo 'COMMIT'
 		}
 		cat <<-EOF >>$FWI
-			iptables-save -c | grep -v "SSR-SERVER" | iptables-restore -c
-			iptables-restore -n <<-EOT
+			iptables-save -c | grep -v "SSR-SERVER" | iptables-restore -w -c
+			iptables-restore -w -n <<-EOT
 			$(extract_rules)
 			EOT
 		EOF
@@ -801,7 +875,7 @@ start_switch() {
 		if [ -z "$switch_server" ]; then
 			local switch_time=$(uci_get_by_type global switch_time)s
 			local switch_timeout=$(uci_get_by_type global switch_timeout)
-			service_start /usr/bin/ssr-switch start $switch_time $switch_timeout
+			service_start /usr/bin/ssr-switch start $switch_time $switch_timeout 1000>&-
 		fi
 	fi
 }
@@ -810,13 +884,27 @@ start_monitor() {
 	if [ $(uci_get_by_type global monitor_enable 1) == "1" ]; then
 		let total_count=server_count+redir_tcp+redir_udp+kcp_enable_flag+local_enable+pdnsd_enable_flag
 		if [ $total_count -gt 0 ]; then
-			service_start /usr/bin/ssr-monitor $server_count $redir_tcp $redir_udp $kcp_enable_flag $local_enable $pdnsd_enable_flag
+			service_start /usr/bin/ssr-monitor $server_count $redir_tcp $redir_udp $kcp_enable_flag $local_enable $pdnsd_enable_flag 1000>&-
 		fi
 	fi
 }
 
+flush_hnat_foe() {
+	if [ -w "/sys/kernel/debug/hnat/hnat_entry" ]; then
+		echo "3 -1" > /sys/kernel/debug/hnat/hnat_entry 2>/dev/null || true
+		echo "5 -1" > /sys/kernel/debug/hnat/hnat_entry 2>/dev/null || true
+		diag_log "flushed HNAT PPE0/PPE1 FOE tables to prevent pre-boot direct flows bypassing SSR+"
+	fi
+}
+
 start_rules() {
+	: > "$TMP_PATH/extra_server_ips.txt" 2>/dev/null || true
 	local server=$(get_host_ip $GLOBAL_SERVER)
+	if ! is_ipv4 "$server"; then
+		echolog "错误：主节点 IP 无效 ($server)，跳过安装 iptables 规则，等待 WAN 就绪后由热插拔自动重试！"
+		diag_log "ERROR: start_rules aborted because GLOBAL_SERVER($GLOBAL_SERVER) resolved to invalid ip='$server'"
+		return 1
+	fi
 	local local_port=$(uci_get_by_name $GLOBAL_SERVER local_port)
 	#local lan_ac_ips=$(uci_get_by_type access_control lan_ac_ips)
         #lan_ac_ips=$(seq 40 254 | awk '{printf "192.168.111.%s ", $1}')
@@ -825,6 +913,10 @@ start_rules() {
 	local lan_ac_mode=$(uci_get_by_type access_control lan_ac_mode)
 	if [ "$kcp_enable_flag" == "0" -a "$redir_udp" == "1" ]; then
 		local udp_server=$(get_host_ip $UDP_RELAY_SERVER)
+		if ! is_ipv4 "$udp_server"; then
+			diag_log "WARN: UDP_RELAY_SERVER($UDP_RELAY_SERVER) resolved to '$udp_server', falling back to main server=$server"
+			udp_server="$server"
+		fi
 		local udp_local_port=$tmp_udp_port
 	fi
 	if [ "$shunt" != "0" ]; then
@@ -852,6 +944,12 @@ start_rules() {
 		2) echo "-O" ;;
 		esac
 	}
+	local extra_bp_ips=""
+	if [ -s "$TMP_PATH/extra_server_ips.txt" ]; then
+		extra_bp_ips=$(awk '!seen[$0]++' "$TMP_PATH/extra_server_ips.txt" | tr '\n' ' ')
+	fi
+	local all_wan_bp_ips="$(uci_get_by_type access_control wan_bp_ips) $extra_bp_ips"
+
 	/usr/share/shadowsocksr/gfw2ipset.sh
 	/usr/bin/ssr-rules \
 		-s "$server" \
@@ -860,7 +958,7 @@ start_rules() {
 		-L "$udp_local_port" \
 		-a "$ac_ips" \
 		-i "/etc/ssrplus/china_ssr.txt" \
-		-b "$(uci_get_by_type access_control wan_bp_ips)" \
+		-b "$all_wan_bp_ips" \
 		-w "$(uci_get_by_type access_control wan_fw_ips)" \
 		-B "$(uci_get_by_type access_control lan_bp_ips)" \
 		-p "$(uci_get_by_type access_control lan_fp_ips)" \
@@ -872,20 +970,75 @@ start_rules() {
 		-M "$(uci_get_by_type global netflix_proxy 0)" \
 		-I "/etc/ssrplus/netflixip.list" \
 		$(get_arg_out) $(gfwmode) $ARG_UDP
-	return $?
+	local rc=$?
+	if [ "$rc" -eq 0 ]; then
+		flush_hnat_foe
+	fi
+	return $rc
+}
+
+wait_for_wan_and_time() {
+	local timeout=35
+	local i=0
+	if ! ip -4 route show default 2>/dev/null | grep -q .; then
+		diag_log "waiting for WAN default IPv4 route (timeout=${timeout}s)..."
+		echolog "[INIT-WAN] 等待 WAN 默认路由就绪..."
+		while [ "$i" -lt "$timeout" ]; do
+			if ip -4 route show default 2>/dev/null | grep -q .; then
+				diag_log "WAN default route ready after ${i}s: $(ip -4 route show default 2>/dev/null | head -n1)"
+				echolog "[INIT-WAN] WAN 默认路由已就绪 (${i}s)"
+				break
+			fi
+			sleep 1
+			i=$((i + 1))
+		done
+		if [ "$i" -ge "$timeout" ]; then
+			diag_log "WARN: WAN default route not ready after ${timeout}s, continuing best-effort"
+			echolog "[INIT-WAN] 警告：等待 WAN 默认路由超时(${timeout}s)，继续启动（待 WAN 上线后热插拔自动自愈）"
+			return 1
+		fi
+	fi
+
+	# Routers without battery RTC restore mtime of /etc via sysfixtime (e.g. build date),
+	# which can still be minutes/days behind real UTC and break VMess (±90s) or TLS/DoT.
+	# Always perform a fast bounded numeric-IP NTP sync on cold boot once WAN is up.
+	if [ "${SSR_BOOTING:-0}" = "1" ] && [ -x /usr/sbin/ntpd ]; then
+		local before_ts
+		before_ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
+		diag_log "boot quick NTP sync start (before=$before_ts)"
+		/usr/sbin/ntpd -n -q -p 203.107.6.88 -p 119.28.183.184 -p 120.25.115.20 >/dev/null 2>&1 1000>&- &
+		local ntp_pid=$!
+		local t=0
+		while [ "$t" -lt 5 ] && kill -0 "$ntp_pid" 2>/dev/null; do
+			sleep 1
+			t=$((t + 1))
+		done
+		kill "$ntp_pid" 2>/dev/null || true
+		wait "$ntp_pid" 2>/dev/null || true
+		diag_log "boot quick NTP sync done (${t}s, after=$(date '+%Y-%m-%d %H:%M:%S'))"
+	fi
+	return 0
 }
 
 wait_for_mosdns() {
-	if [ "$(uci -q get mosdns.mosdns.enabled)" = "1" ]; then
-		echolog "[INIT-B006-③] 发现 MosDNS 已开启，等待其完全启动（加载规则与绑定端口）..."
+	local mosdns_en
+	mosdns_en="$(uci -q get mosdns.config.enabled)"
+	[ -n "$mosdns_en" ] || mosdns_en="$(uci -q get mosdns.@mosdns[0].enabled)"
+	if [ "$mosdns_en" = "1" ]; then
+		local mosdns_port
+		mosdns_port="$(uci -q get mosdns.config.listen_port)"
+		[ -n "$mosdns_port" ] || mosdns_port="5335"
+		echolog "[INIT-B006-③] 发现 MosDNS 已开启(port=$mosdns_port)，等待其完全启动（加载规则与绑定端口）..."
+		diag_log "wait_for_mosdns: enabled=1 port=$mosdns_port, probing readiness..."
 		local timeout=60
 		local i=0
 		while [ "$i" -lt "$timeout" ]; do
-			if pgrep -x "mosdns" >/dev/null; then
-				# Use netstat to verify mosdns is actively listening on a port
+			if pgrep -x "mosdns" >/dev/null 2>&1; then
+				# Verify mosdns is actively listening on UDP/TCP socket
 				if netstat -unlp 2>/dev/null | grep -q "/mosdns" || netstat -tlnp 2>/dev/null | grep -q "/mosdns"; then
-					echolog "[INIT-B006-④] 检查通过：MosDNS 已完全启动并建立监听"
-					sleep 1 # 额外等待1秒确保路由表稳定
+					echolog "[INIT-B006-④] 检查通过：MosDNS 已完全启动并建立监听 (${i}s, port=$mosdns_port)"
+					diag_log "wait_for_mosdns: READY in ${i}s (port=$mosdns_port)"
+					sleep 1
 					return 0
 				fi
 			fi
@@ -893,20 +1046,35 @@ wait_for_mosdns() {
 			i=$((i + 1))
 		done
 		echolog "[INIT-B006-❌] 等待 MosDNS 完全启动超时(60s)，强制继续执行"
+		diag_log "WARN: wait_for_mosdns TIMEOUT after 60s (pgrep=$(pgrep -x mosdns 2>/dev/null || echo none))"
+	else
+		diag_log "wait_for_mosdns: mosdns not enabled (mosdns.config.enabled=${mosdns_en:-unset})"
 	fi
 }
 
 start() {
     ulimit -Hn 65535
     ulimit -n 65535
-	set_lock
+	set_lock || return 1
 	echolog "----------start------------"
-	wait_for_mosdns
+	diag_log "start() begin (boot=${SSR_BOOTING:-0} switch_server=${switch_server:-none})"
 	mkdir -p /var/run /var/lock /var/log /tmp/dnsmasq.d $TMP_BIN_PATH $TMP_DNSMASQ_PATH
+	# Rotate xray error log if it grows beyond 128KB so tmpfs RAM never fills
+	if [ -f /var/log/xray_error.log ]; then
+		local xlog_sz
+		xlog_sz=$(wc -c < /var/log/xray_error.log 2>/dev/null || echo 0)
+		[ "$xlog_sz" -gt 131072 ] && mv -f /var/log/xray_error.log /var/log/xray_error.log.prev 2>/dev/null || true
+	fi
+	if [ "${SSR_BOOTING:-0}" = "1" ] || ! ip -4 route show default 2>/dev/null | grep -q .; then
+		wait_for_wan_and_time
+	fi
+	wait_for_mosdns
 	echo "conf-dir=${TMP_DNSMASQ_PATH}" >"/tmp/dnsmasq.d/dnsmasq-ssrplus.conf"
+	local rules_rc=0
 	if load_config; then
 		Start_Run
 		start_rules
+		rules_rc=$?
 		start_dns
 		add_cron
 		start_switch
@@ -930,25 +1098,33 @@ start() {
 	start_server
 	start_monitor
 	clean_log
+	local nat_cnt mangle_cnt xray_pid mosdns_pid
+	nat_cnt=$(iptables -w 10 -t nat -S PREROUTING 2>/dev/null | grep -c "SS_SPEC_WAN_AC" || echo 0)
+	mangle_cnt=$(iptables -w 10 -t mangle -S PREROUTING 2>/dev/null | grep -c "SS_SPEC_TPROXY" || echo 0)
+	xray_pid=$($PS -w 2>/dev/null | grep -v grep | grep -E "ssr-retcp|xray|v2ray" | awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
+	mosdns_pid=$(pgrep -x mosdns 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+	diag_log "start() done: global=${GLOBAL_SERVER:-nil} rules_rc=$rules_rc nat_pre=$nat_cnt mangle_pre=$mangle_cnt proxy_pid=${xray_pid:-NONE} mosdns_pid=${mosdns_pid:-NONE}"
 	echolog "-----------end------------"
 	unset_lock
 }
 
 boot() {
+	SSR_BOOTING=1
 	echolog "boot！"
+	diag_log "boot() invoked (START=99)"
 	mkdir -p /var/run /var/lock /var/log /tmp/dnsmasq.d $TMP_BIN_PATH $TMP_DNSMASQ_PATH
 	start
 }
 
 stop() {
-	unlock
-	set_lock
+	set_lock || return 1
+	diag_log "stop() invoked"
 	/usr/bin/ssr-rules -f
-	local srulecount=$(iptables -L | grep SSR-SERVER-RULE | wc -l)
+	local srulecount=$(iptables -w 10 -L | grep SSR-SERVER-RULE | wc -l)
 	if [ $srulecount -gt 0 ]; then
-		iptables -F SSR-SERVER-RULE
-		iptables -t filter -D INPUT -j SSR-SERVER-RULE
-		iptables -X SSR-SERVER-RULE 2>/dev/null
+		iptables -w 10 -F SSR-SERVER-RULE
+		iptables -w 10 -t filter -D INPUT -j SSR-SERVER-RULE
+		iptables -w 10 -X SSR-SERVER-RULE 2>/dev/null
 	fi
 	if [ -z "$switch_server" ]; then
 		$PS -w | grep -v "grep" | grep ssr-switch | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1 &
