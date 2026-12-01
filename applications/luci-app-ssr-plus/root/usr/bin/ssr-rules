@@ -10,6 +10,13 @@ TAG="_SS_SPEC_RULE_"                                  # comment tag
 IPT="iptables -t nat"                                 # alias of iptables (wrapper adds -w 10)
 FWI=$(uci get firewall.shadowsocksr.path 2>/dev/null) # firewall include file
 BOOT_DIAG_LOG="/var/log/boot_net_diag.log"
+RULE_STATE=/var/etc/ssrplus
+UDP_LISTENERS="$RULE_STATE/udp.listeners"
+UDP_RULES="$RULE_STATE/udp.iptables"
+TCP_RULES="$RULE_STATE/tcp.iptables"
+HNAT_CONTROL=/sys/kernel/debug/hnat/invalidate_ipv4
+TCP_HNAT_RETRY="$RULE_STATE/tcp.hnat"
+. /usr/share/shadowsocksr/udp-runtime.sh
 
 iptables() {
 	command iptables -w 10 "$@"
@@ -35,6 +42,33 @@ resolve_ifname() {
 		ifn="$name"
 	fi
 	echo "$ifn"
+}
+resolve_interfaces() {
+	local name device devices
+	for name in $Interface; do
+		device=$(resolve_ifname "$name")
+		# Reject wildcards and multi-device results; a configured scope can
+		# never fall back to unrestricted PREROUTING.
+		case "$device" in
+			''|*[!a-zA-Z0-9_.:@-]*)
+				diag_log "skipping unresolved configured interface '$name'"
+				continue
+				;;
+		esac
+		ip link show dev "$device" >/dev/null 2>&1 || {
+			diag_log "skipping configured interface '$name' with no live device"
+			continue
+		}
+		case " $devices " in
+			*" $device "*) ;;
+			*) devices="${devices:+$devices }$device" ;;
+		esac
+	done
+	[ -z "$Interface" ] || [ -n "$devices" ] || {
+		diag_log "no configured interface resolved; refusing to install an unrestricted jump"
+		return 1
+	}
+	printf '%s\n' "$devices"
 }
 usage() {
 	cat <<-EOF
@@ -91,9 +125,6 @@ flush_r() {
 		done
 	}
 	flush_iptables nat
-	flush_iptables mangle
-	ip rule del fwmark 0x8000/0x8000 table 100 2>/dev/null
-	ip route del local 0.0.0.0/0 dev lo table 100 2>/dev/null
 	ipset -X ss_spec_lan_ac 2>/dev/null
 	ipset -X ss_spec_wan_ac 2>/dev/null
 	ipset -X ssr_gen_router 2>/dev/null
@@ -104,15 +135,15 @@ flush_r() {
 	ipset -X whitelist 2>/dev/null
 	ipset -X blacklist 2>/dev/null
 	ipset -X netflix 2>/dev/null
-	[ -n "$FWI" ] && echo '#!/bin/sh' >$FWI
+	rm -f "$TCP_RULES" "$TCP_HNAT_RETRY"
 	return 0
 }
 
 ipset_r() {
 	[ -f "$IGNORE_LIST" ] && /usr/share/shadowsocksr/chinaipset.sh $IGNORE_LIST
-	$IPT -N SS_SPEC_WAN_AC
+	$IPT -N SS_SPEC_WAN_AC || return 1
 	# Bypass proxy core outbound sockets marked with 0x4000 (prevents self-loop on CDN/multi-IP domains)
-	$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN
+	$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN || return 1
 	$IPT -I SS_SPEC_WAN_AC -p tcp ! --dport 53 -d $server -j RETURN
 	ipset -N gmlan hash:net 2>/dev/null
 	for ip in $LAN_GM_IP; do ipset -! add gmlan $ip; done
@@ -176,7 +207,10 @@ ipset_r() {
 			;;
 		esac
 	fi
-	return $?
+	# Some UDP backends connect to their upstream using TCP (e.g. the
+	# SOCKS5 control connection). Keep their bypass out of shared ipsets.
+	ipset -! create ssr_udp_bypass hash:ip || return 1
+	$IPT -I SS_SPEC_WAN_AC -m set --match-set ssr_udp_bypass dst -j RETURN
 }
 
 fw_rule() {
@@ -197,46 +231,23 @@ fw_rule() {
 }
 
 ac_rule() {
-	if [ -n "$LAN_AC_IP" ]; then
-		case "${LAN_AC_IP:0:1}" in
-		w | W)
-			MATCH_SET="-m set --match-set ss_spec_lan_ac src"
-			;;
-		b | B)
-			MATCH_SET="-m set ! --match-set ss_spec_lan_ac src"
-			;;
-		*)
-			loger 3 "Bad argument \`-a $LAN_AC_IP\`."
-			return 2
-			;;
-		esac
-	fi
 	ipset -! -R <<-EOF || return 1
 		create ss_spec_lan_ac hash:net
 		$(for ip in ${LAN_AC_IP:1}; do echo "add ss_spec_lan_ac $ip"; done)
 	EOF
 	if [ -z "$Interface" ]; then
-		$IPT -I PREROUTING 1 -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
+		$IPT -I PREROUTING 1 -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
 	else
-		local added_if=0
-		for name in $Interface; do
-			local IFNAME=$(resolve_ifname "$name")
-			if [ -n "$IFNAME" ]; then
-				$IPT -I PREROUTING 1 -i "$IFNAME" -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
-				added_if=$((added_if + 1))
-			else
-				diag_log "WARN: ac_rule could not resolve interface '$name'"
-			fi
+		local device devices
+		devices=$(resolve_interfaces) || return 1
+		for device in $devices; do
+			$IPT -I PREROUTING 1 -i "$device" -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
 		done
-		if [ "$added_if" -eq 0 ]; then
-			diag_log "WARN: ac_rule resolved 0 interfaces from [$Interface], falling back to global PREROUTING"
-			$IPT -I PREROUTING 1 -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
-		fi
 	fi
 
 	case "$OUTPUT" in
 	1)
-		$IPT -I OUTPUT 1 -p tcp $EXT_ARGS -m comment --comment "$TAG" -j SS_SPEC_WAN_AC
+		$IPT -I OUTPUT 1 -p tcp $EXT_ARGS -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
 		;;
 	2)
 		ipset -! -R <<-EOF || return 1
@@ -244,80 +255,234 @@ ac_rule() {
 			$(gen_spec_iplist | sed -e "s/^/add ssr_gen_router /")
 		EOF
 		$IPT -N SS_SPEC_ROUTER && \
+		$IPT -A SS_SPEC_ROUTER -m set --match-set ssr_udp_bypass dst -j RETURN && \
 		$IPT -A SS_SPEC_ROUTER -m mark --mark 0x4000/0x4000 -j RETURN && \
 		$IPT -A SS_SPEC_ROUTER -m set --match-set ssr_gen_router dst -j RETURN && \
-		$IPT -A SS_SPEC_ROUTER -j SS_SPEC_WAN_FW
-		$IPT -I OUTPUT 1 -p tcp -m comment --comment "$TAG" -j SS_SPEC_ROUTER
+		$IPT -A SS_SPEC_ROUTER -j SS_SPEC_WAN_FW || return 1
+		$IPT -I OUTPUT 1 -p tcp -m comment --comment "$TAG" -j SS_SPEC_ROUTER || return 1
 		;;
 	esac
 	return $?
 }
 
-tp_rule() {
-	[ -n "$TPROXY" ] || return 0
-	ip rule show 2>/dev/null | grep -q "fwmark 0x8000/0x8000.*lookup 100" || \
-		ip rule add fwmark 0x8000/0x8000 table 100
-	ip route replace local 0.0.0.0/0 dev lo table 100
-	local ipt="iptables -t mangle"
-	$ipt -N SS_SPEC_TPROXY
-	$ipt -A SS_SPEC_TPROXY -m mark --mark 0x4000/0x4000 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp --dport 53 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 0.0.0.0/8 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 10.0.0.0/8 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 127.0.0.0/8 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 169.254.0.0/16 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 172.16.0.0/12 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 192.168.0.0/16 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 224.0.0.0/4 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp -d 240.0.0.0/4 -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp ! --dport 53 -d $SERVER -j RETURN
-	[ "$server" != "$SERVER" ] && ipset -! add whitelist $SERVER
-	$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set bplan src -j RETURN
-	$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set fplan src -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+udp_rule() {
+	printf '%s\n' "$*"
+}
+
+udp_rules() {
+	local device
+	udp_rule -A SS_SPEC_TPROXY -m mark --mark 0x4000/0x4000 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp --dport 53 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 0.0.0.0/8 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 10.0.0.0/8 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 127.0.0.0/8 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 169.254.0.0/16 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 172.16.0.0/12 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 192.168.0.0/16 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 224.0.0.0/4 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -d 240.0.0.0/4 -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp ! --dport 53 -d $SERVER -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set bplan src -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set fplan src -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 	case "$RUNMODE" in
 	router)
-		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set ss_spec_wan_ac dst -j RETURN
-		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
-		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set ! --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
-		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set ! --match-set ss_spec_wan_ac dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set ss_spec_wan_ac dst -j RETURN
+		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
+		udp_rule -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
+		udp_rule -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
+		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set ! --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set ! --match-set ss_spec_wan_ac dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
 	gfw)
-		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
-		$ipt -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
-		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set gfwlist dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
-		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set ! --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
+		udp_rule -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
+		udp_rule -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set gfwlist dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set ! --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
 	oversea)
-		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set oversea src -m dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
-		$ipt -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -m set -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
-		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set oversea dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set gmlan src -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set china dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
 	all)
-		$ipt -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
 	esac
 	if [ -z "$Interface" ]; then
-		$ipt -I PREROUTING 1 -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
+		udp_rule -I PREROUTING 1 -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
 	else
-		local added_if=0
-		for name in $Interface; do
-			local IFNAME=$(resolve_ifname "$name")
-			if [ -n "$IFNAME" ]; then
-				$ipt -I PREROUTING 1 -i "$IFNAME" -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
-				added_if=$((added_if + 1))
-			else
-				diag_log "WARN: tp_rule could not resolve interface '$name'"
-			fi
+		for device in $DEVICES; do
+			udp_rule -I PREROUTING 1 -i "$device" -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
 		done
-		if [ "$added_if" -eq 0 ]; then
-			diag_log "WARN: tp_rule resolved 0 interfaces from [$Interface], falling back to global PREROUTING"
-			$ipt -I PREROUTING 1 -p udp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_TPROXY
+	fi
+}
+
+udp_route_ready() {
+	ip -4 route show table 100 2>/dev/null | grep -Eq '^local (default|0\.0\.0\.0/0) dev lo([[:space:]]|$)'
+}
+
+udp_rule_ready() {
+	ip -4 rule show 2>/dev/null | grep -Eq '^[0-9]+:[[:space:]]+from all fwmark 0x8000/0x8000 lookup 100([[:space:]]|$)'
+}
+
+udp_routing_setup() {
+	if ! udp_route_ready; then
+		ip -4 route add local 0.0.0.0/0 dev lo table 100 || return 1
+		if ! : > "$RULE_STATE/udp.route-owned"; then
+			ip -4 route del local 0.0.0.0/0 dev lo table 100
+			return 1
 		fi
 	fi
-	return $?
+	if ! udp_rule_ready; then
+		ip -4 rule add fwmark 0x8000/0x8000 table 100 || return 1
+		if ! : > "$RULE_STATE/udp.rule-owned"; then
+			ip -4 rule del fwmark 0x8000/0x8000 table 100
+			return 1
+		fi
+	fi
+}
+
+udp_routing_remove() {
+	if [ -f "$RULE_STATE/udp.rule-owned" ]; then
+		if ! udp_rule_ready || ip -4 rule del fwmark 0x8000/0x8000 table 100; then
+			rm -f "$RULE_STATE/udp.rule-owned"
+		else
+			return 1
+		fi
+	fi
+	if [ -f "$RULE_STATE/udp.route-owned" ]; then
+		if ! udp_route_ready || ip -4 route del local 0.0.0.0/0 dev lo table 100; then
+			rm -f "$RULE_STATE/udp.route-owned"
+		else
+			return 1
+		fi
+	fi
+}
+
+# Only touch this plugin's chain and tagged ingress hooks. COMMIT is atomic for
+# the mangle table; an invalid rule leaves the current table untouched.
+udp_restore() {
+	local rules="$1" current
+	current=$(iptables-save -t mangle) || return 1
+	if [ -z "$rules" ]; then
+		printf '%s\n' "$current" | grep -q '^:SS_SPEC_TPROXY ' || return 0
+	fi
+	{
+		echo '*mangle'
+		echo ':SS_SPEC_TPROXY - [0:0]'
+		printf '%s\n' "$current" | awk -v tag="$TAG" \
+			'$1 == "-A" && $2 == "PREROUTING" && index($0, tag) && $NF == "SS_SPEC_TPROXY" {sub(/^-A /, "-D "); print}'
+		if [ -n "$rules" ]; then
+			cat "$rules"
+		else
+			echo '-X SS_SPEC_TPROXY'
+		fi
+		echo COMMIT
+	} | iptables-restore -w10 -n
+}
+
+udp_remove() {
+	local rc=0
+	udp_restore "" || return 1
+	rm -f "$UDP_RULES" || rc=1
+	if ipset -q list ssr_udp_bypass >/dev/null 2>&1; then
+		ipset flush ssr_udp_bypass || rc=1
+	fi
+	udp_routing_remove || rc=1
+	return "$rc"
+}
+
+udp_healthy() {
+	[ -s "$UDP_RULES" ] && udp_rule_ready && udp_route_ready &&
+		iptables -t mangle -S PREROUTING 2>/dev/null | grep -q ' -j SS_SPEC_TPROXY$'
+}
+
+ingress_prefixes() {
+	local device devices="$1" zone network_list=lan prefixes
+	if [ -z "$Interface" ]; then
+		for zone in $(uci -q show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
+			[ "$(uci -q get "firewall.$zone.name")" = "lan" ] || continue
+			network_list="$network_list $(uci -q get "firewall.$zone.network")"
+		done
+		local Interface="$network_list"
+		devices=$(resolve_interfaces) || return 1
+	fi
+	for device in $devices; do
+		prefixes=$(ip -o -4 addr show dev "$device" scope global |
+			awk '$3 == "inet" && $4 !~ /\/0$/ {print $4}')
+		if [ -n "$prefixes" ]; then
+			printf '%s\n' "$prefixes"
+		else
+			ip -4 route show dev "$device" proto kernel scope link |
+				awk '$1 ~ /^[0-9.]+\/[0-9]+$/ && $1 !~ /\/0$/ {print $1}'
+		fi
+	done | awk '!seen[$1]++ {printf "%s ", $1}'
+}
+
+invalidate_flows() {
+	local protocol="$1" networks="$2"
+	if printf '%s %s\n' "$protocol" "$networks" > "$HNAT_CONTROL"; then
+		diag_log "HNAT invalidation requested (protocol=$protocol networks=$networks)"
+	else
+		diag_log "HNAT invalidation failed (protocol=$protocol)"
+		return 1
+	fi
+}
+
+apply_invalidation() {
+	local protocol="$1" networks
+	[ -e "$HNAT_CONTROL" ] || return 0
+	networks=$(ingress_prefixes "$2")
+	if [ -z "$networks" ]; then
+		diag_log "HNAT invalidation skipped: selected LANs have neither IPv4 addresses nor connected prefixes (protocol=$protocol); existing entries age out"
+		return 0
+	fi
+	invalidate_flows "$protocol" "$networks" && return 0
+	if [ "$protocol" = "tcp" ]; then
+		printf '%s\n' "$networks" > "$TCP_HNAT_RETRY" ||
+			diag_log "ERROR: unable to record TCP HNAT retry"
+		# TCP remains available while only its affected old HNAT entries await retry.
+		return 0
+	fi
+	return 1
+}
+
+retry_tcp_invalidation() {
+	local networks
+	[ -s "$TCP_HNAT_RETRY" ] || return 0
+	read -r networks < "$TCP_HNAT_RETRY" || return 1
+	invalidate_flows tcp "$networks" && rm -f "$TCP_HNAT_RETRY"
+}
+
+udp_listener_ready() {
+	awk -v port="$LOCAL_PORT" '$1 == "udp" && $2 == port {ready=1} END {exit !ready}' "$UDP_LISTENERS" 2>/dev/null &&
+		ssr_listeners_ready "$UDP_LISTENERS"
+}
+
+tp_rule() {
+	[ -n "$TPROXY" ] || return 0
+	local pending="$UDP_RULES.tmp"
+	local DEVICES
+	DEVICES=$(resolve_interfaces) || return 1
+	[ -n "$SERVER" ] && udp_listener_ready || {
+		diag_log "UDP apply rejected: no owned listening socket"
+		return 1
+	}
+	udp_rules > "$pending" || return 1
+	if { [ "$server" = "$SERVER" ] || ipset -! add ssr_udp_bypass "$SERVER"; } &&
+		udp_routing_setup && udp_listener_ready && udp_restore "$pending"; then
+		if udp_listener_ready && mv -f "$pending" "$UDP_RULES" && apply_invalidation udp "$DEVICES"; then
+			diag_log "UDP rules committed (port=$LOCAL_PORT)"
+			return 0
+		fi
+		udp_remove || diag_log "ERROR: could not detach UDP rules after commit validation failed"
+	else
+		[ -f "$UDP_RULES" ] || udp_remove || diag_log "ERROR: could not roll back UDP policy route"
+	fi
+	rm -f "$pending"
+	diag_log "UDP apply failed for policy route or rule installation"
+	return 1
 }
 
 get_wan_ip() {
@@ -352,45 +517,61 @@ gen_spec_iplist() {
 
 gen_include() {
 	[ -n "$FWI" ] || return 0
-	extract_rules() {
-		echo "*$1"
-		iptables-save -t $1 | grep SS_SPEC_ | sed -e "s/^-A \(OUTPUT\|PREROUTING\)/-I \1 1/"
-		echo 'COMMIT'
-	}
-	local tmp_fwi="${FWI}.tmp.$$"
-	cat <<-EOF >"$tmp_fwi"
+	local current
+	current=$(iptables-save -t nat) || return 1
+	printf '%s\n' "$current" | awk -v tag="$TAG" '
+		/^:SS_SPEC_/ || /^-A SS_SPEC_/ {print}
+		$1 == "-A" && ($2 == "OUTPUT" || $2 == "PREROUTING") && index($0, tag) {
+			sub(/^-A [^ ]+/, "-I " $2 " 1"); hooks[++n] = $0
+		}
+		END {for (i = n; i > 0; i--) print hooks[i]}
+	' > "$TCP_RULES.tmp" || return 1
+	cat > "$FWI.tmp" <<-'EOF' || return 1
 		#!/bin/sh
-		mkdir -p /var/lock /var/log 2>/dev/null
-		(
-			_w=0
-			while ! flock -xn 9 2>/dev/null; do
-				_w=\$((_w + 1))
-				if [ "\$_w" -ge 15 ]; then
-					logger -t ssr-include "WARN: lock timeout on firewall reload"
-					exit 0
-				fi
-				sleep 1
-			done
-			iptables-save -c | grep -v "SS_SPEC" | iptables-restore -w -c
-			iptables-restore -w -n <<-EOT
-			$(extract_rules nat)
-			$(extract_rules mangle)
-			EOT
-			rc=\$?
-			if iptables -w 10 -t mangle -L SS_SPEC_TPROXY -n >/dev/null 2>&1; then
-				ip rule show 2>/dev/null | grep -q "fwmark 0x8000/0x8000.*lookup 100" || ip rule add fwmark 0x8000/0x8000 table 100
-				ip route replace local 0.0.0.0/0 dev lo table 100
-			fi
-			logger -t ssr-include "reloaded SS_SPEC rules rc=\$rc"
-			echo "[\$(date '+%Y-%m-%d %H:%M:%S')][ssr-include] reloaded SS_SPEC rules rc=\$rc" >> /var/log/boot_net_diag.log 2>/dev/null
-		) 9>/var/lock/ssr_include.lock
+		exec /usr/bin/ssr-rules -R
 	EOF
-	mv -f "$tmp_fwi" "$FWI"
-	chmod +x "$FWI" 2>/dev/null || true
-	return 0
+	chmod +x "$FWI.tmp" && mv -f "$TCP_RULES.tmp" "$TCP_RULES" && mv -f "$FWI.tmp" "$FWI"
 }
 
-while getopts ":m:s:l:S:L:i:e:a:B:b:w:p:G:D:F:N:M:I:oOuUfgrczh" arg; do
+reload_rules() {
+	local current
+	if [ -s "$TCP_RULES" ]; then
+		current=$(iptables-save -t nat) || return 1
+		{
+			echo '*nat'
+			printf '%s\n' "$current" | awk -v tag="$TAG" \
+				'$1 == "-A" && ($2 == "OUTPUT" || $2 == "PREROUTING") && index($0, tag) {sub(/^-A /, "-D "); print}'
+			cat "$TCP_RULES"
+			echo COMMIT
+		} | iptables-restore -w10 -n || return 1
+		retry_tcp_invalidation || true
+	fi
+	[ -f "$UDP_RULES" ] || return 0
+	if ssr_listeners_ready "$UDP_LISTENERS" && udp_routing_setup &&
+		udp_restore "$UDP_RULES" && ssr_listeners_ready "$UDP_LISTENERS"; then
+		diag_log "firewall reload restored UDP rules"
+	else
+		diag_log "firewall reload dropped UDP rules: listener or policy route unavailable"
+		udp_remove
+		return 1
+	fi
+}
+
+lock_rules() {
+	local tries=0
+	mkdir -p "$RULE_STATE" /var/lock || return 1
+	exec 9>/var/lock/ssr_include.lock
+	while ! flock -xn 9 2>/dev/null; do
+		tries=$((tries + 1))
+		if [ "$tries" -ge 15 ]; then
+			diag_log "timed out waiting for SSR rule lock"
+			return 1
+		fi
+		sleep 1
+	done
+}
+
+while getopts ":m:s:l:S:L:i:e:a:B:b:w:p:G:D:F:N:M:I:oOuUfTxRHPgrczh" arg; do
 	case "$arg" in
 	m)
 		Interface=$OPTARG
@@ -470,15 +651,23 @@ while getopts ":m:s:l:S:L:i:e:a:B:b:w:p:G:D:F:N:M:I:oOuUfgrczh" arg; do
 	z)
 		RUNMODE=all
 		;;
-	f)
-		flush_r
-		exit 0
+	f|T|x|R|H|P)
+		operation=$arg
 		;;
 	h) usage 0 ;;
 	esac
 done
 
-if [ -z "$server" -o -z "$local_port" ]; then
+lock_rules || exit 1
+case "$operation" in
+	f) udp_remove && flush_r; exit $? ;;
+	x) udp_remove; exit $? ;;
+	R) reload_rules; exit $? ;;
+	H) udp_healthy; exit $? ;;
+	P) retry_tcp_invalidation; exit $? ;;
+esac
+
+if [ -z "$server" ] || [ -z "$local_port" ]; then
 	usage 2
 fi
 
@@ -493,7 +682,20 @@ case "$TPROXY" in
 	;;
 esac
 
-flush_r && fw_rule && ipset_r && ac_rule && tp_rule && gen_include
+case "$LAN_AC_IP" in
+	'') ;;
+	[wW]*) MATCH_SET="-m set --match-set ss_spec_lan_ac src" ;;
+	[bB]*) MATCH_SET="-m set ! --match-set ss_spec_lan_ac src" ;;
+	*) loger 3 "Bad argument for -a."; exit 2 ;;
+esac
+if [ "$operation" = "T" ]; then
+	[ -n "$TPROXY" ] || exit 2
+	tp_rule
+else
+	# The init service enables UDP separately after its listener is ready.
+	devices=$(resolve_interfaces) && udp_remove && flush_r && fw_rule &&
+		ipset_r && ac_rule && gen_include && apply_invalidation tcp "$devices" && tp_rule
+fi
 RET=$?
 if [ "$RET" = 0 ]; then
 	diag_log "ssr-rules applied OK: server=$server local_port=$local_port mode=$RUNMODE tproxy=${TPROXY:-0} iface=[$Interface]"

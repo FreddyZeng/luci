@@ -8,12 +8,14 @@ argv6=$6
 argv7=$7
 argv8=$8
 argv9=$9
+daemon=on
+[ "$argv3" = "udp" ] && daemon=off
 cat <<-EOF >$argv1
 	base {
 	log_debug = off;
 	log_info = off;
 	log = stderr;
-	daemon = on;
+	daemon = $daemon;
 	redirector = iptables;
 	reuseport = on;
 	}

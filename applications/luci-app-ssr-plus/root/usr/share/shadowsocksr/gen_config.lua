@@ -122,6 +122,7 @@ local Xray = {
 		port = tonumber(local_port),
 		protocol = "dokodemo-door",
 		settings = {network = proto, followRedirect = true},
+		streamSettings = (proto == "udp") and {sockopt = {tproxy = "tproxy"}} or nil,
 		sniffing = {enabled = true, destOverride = {"http", "tls"}}
 	} or nil,
 	-- 开启 socks 代理

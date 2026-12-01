@@ -19,13 +19,22 @@ BOOT_DIAG_LOG=/var/log/boot_net_diag.log
 TMP_PATH=/var/etc/ssrplus
 TMP_BIN_PATH=$TMP_PATH/bin
 TMP_DNSMASQ_PATH=/tmp/dnsmasq.d/dnsmasq-ssrplus.d
+UDP_LISTENERS=$TMP_PATH/udp.listeners
+UDP_APPLIED=$TMP_PATH/udp.applied
+UDP_RETRY=$TMP_PATH/udp.retry
+TCP_STATE=$TMP_PATH/tcp.applied
+DNS_INCLUDE=/tmp/dnsmasq.d/dnsmasq-ssrplus.conf
+DNS_LISTENERS=$TMP_PATH/dns.listeners
+BOOT_PENDING=$TMP_PATH/boot.pending
+STOPPED=$TMP_PATH/stopped
+. /usr/share/shadowsocksr/udp-runtime.sh
 tcp_config_file=
 udp_config_file=
 shunt_config_file=
 local_config_file=
 shunt_dns_config_file=
 tmp_local_port=
-ARG_UDP=
+
 dns_port="5335"            #dns port
 china_dns_port="5333"      #china_dns_port
 tmp_dns_port="300"         #dns2socks temporary port
@@ -40,11 +49,11 @@ redir_tcp=0
 redir_udp=0
 local_enable=0
 kcp_enable_flag=0
-pdnsd_enable_flag=0
 switch_server=$1
 CRON_FILE=/etc/crontabs/root
-EXTRA_COMMANDS='reset'
-EXTRA_HELP="        reset   Reset to default settings"
+EXTRA_COMMANDS='reset recover'
+EXTRA_HELP="        reset   Reset to default settings
+        recover Recover unhealthy proxy components"
 #extra_command "reset" "Reset to default settings"
 PS="/bin/busybox ps"
 
@@ -153,7 +162,7 @@ get_host_ip() {
 	fi
 
 	local chinadns="$(uci_get_by_type global chinadns_forward)"
-	if [ -n "$chinadns" ] && [ "$ip" != "$host" ] && is_ipv4 "$ip"; then
+	if [ "$2" != "udp" ] && [ -n "$chinadns" ] && [ "$ip" != "$host" ] && is_ipv4 "$ip"; then
 		grep -q "$host" "$TMP_DNSMASQ_PATH/chinadns_fixed_server.conf" 2>"/dev/null" || \
 			echo -e "address=/$host/$ip" >> "$TMP_DNSMASQ_PATH/chinadns_fixed_server.conf"
 	fi
@@ -196,6 +205,7 @@ set_lock() {
 		if [ "$wait_sec" -ge 45 ]; then
 			diag_log "ERROR: failed to acquire lock $LOCK_FILE within 45s"
 			echolog "错误：等待 ssrplus 锁超时(45s)，跳过本次并发调用"
+			exec 1000>&-
 			return 1
 		fi
 		sleep 1
@@ -207,6 +217,7 @@ unset_lock() {
 	# Do NOT rm $LOCK_FILE: unlinking an active flock file breaks mutual exclusion
 	# for other processes waiting on the previous inode.
 	flock -u 1000 2>/dev/null || true
+	exec 1000>&-
 }
 
 unlock() {
@@ -224,32 +235,33 @@ first_type() {
 	type -t -p "/bin/${1}" -p "${TMP_BIN_PATH}/${1}" -p "${1}" "$@" | head -n1
 }
 
-ln_start_bin() {
-	local file_func=${1}
-	local ln_name=${2}
+launch_bin() {
+	local binary="$1" alias="$2"
 	shift 2
-	if [ "${file_func%%/*}" != "${file_func}" ]; then
-		[ ! -L "${file_func}" ] && {
-			ln -s "${file_func}" "${TMP_BIN_PATH}/${ln_name}" >/dev/null 2>&1
-			file_func="${TMP_BIN_PATH}/${ln_name}"
-		}
-		[ -x "${file_func}" ] || echolog "$(readlink ${file_func}) 没有执行权限，无法启动：${file_func} $*"
-	fi
-	#echo "${file_func} $*" >&2
-	[ -x "${file_func}" ] || {
-		echolog "找不到 ${file_func}，无法启动..."
-		echolog "-----------end------------"
-		_exit 2
+	[ -x "$binary" ] || {
+		echolog "无法启动程序 $alias：缺少可执行文件"
+		return 2
 	}
-	ulimit -n 1000000
-	${file_func:-echolog "  - ${ln_name}"} "$@" >/dev/null 2>&1 1000>&- &
+	if [ "${binary#*/}" != "$binary" ] && [ ! -L "$binary" ]; then
+		ln -sf "$binary" "$TMP_BIN_PATH/$alias" || return 2
+		binary="$TMP_BIN_PATH/$alias"
+	fi
+	ulimit -n 1000000 2>/dev/null
+	"$binary" "$@" >/dev/null 2>&1 1000>&- &
+	last_pid=$!
+}
+
+ln_start_bin() {
+	launch_bin "$@" || _exit 2
 }
 
 start_dns() {
 	local ssrplus_dns="$(uci_get_by_type global pdnsd_enable 0)"
 	local dnsserver="$(uci_get_by_type global tunnel_forward 8.8.4.4:53)"
 	local run_mode="$(uci_get_by_type global run_mode)"
+	local last_pid
 
+	: > "$DNS_LISTENERS" || return 1
 	if [ "$ssrplus_dns" != "0" ]; then
 		case "$run_mode" in
 		gfw) ipset add gfwlist ${dnsserver%:*} 2>/dev/null ;;
@@ -258,14 +270,16 @@ start_dns() {
 		esac
 		case "$ssrplus_dns" in
 		1)
-			ln_start_bin $(first_type dns2tcp) dns2tcp -L 127.0.0.1#$dns_port -R ${dnsserver/:/#}
-			pdnsd_enable_flag=1
+			launch_bin "$(first_type dns2tcp)" dns2tcp -L 127.0.0.1#$dns_port -R ${dnsserver/:/#} || return 1
+			remember_listener "$DNS_LISTENERS" udp "$dns_port" || return 1
 			;;
 		2)
-			ln_start_bin $(first_type microsocks) microsocks -i 127.0.0.1 -p $tmp_dns_port ssrplus-dns
-			ln_start_bin $(first_type dns2socks) dns2socks 127.0.0.1:$tmp_dns_port $dnsserver 127.0.0.1:$dns_port -q
-			pdnsd_enable_flag=2
+			launch_bin "$(first_type microsocks)" microsocks -i 127.0.0.1 -p $tmp_dns_port ssrplus-dns || return 1
+			remember_listener "$DNS_LISTENERS" tcp "$tmp_dns_port" || return 1
+			launch_bin "$(first_type dns2socks)" dns2socks 127.0.0.1:$tmp_dns_port $dnsserver 127.0.0.1:$dns_port -q || return 1
+			remember_listener "$DNS_LISTENERS" udp "$dns_port" || return 1
 			;;
+		*) return 1 ;;
 		esac
 
 		if [ "$run_mode" = "router" ]; then
@@ -277,13 +291,9 @@ start_dns() {
 				"wan_114") chinadns="$wandns,114.114.114.114" ;;
 				esac
 
-				ln_start_bin $(first_type chinadns-ng) chinadns-ng -l $china_dns_port -4 china -p 3 -c ${chinadns/:/#} -t 127.0.0.1#$dns_port -N -f -r
-
-				cat <<-EOF >> "$TMP_DNSMASQ_PATH/chinadns_fixed_server.conf"
-					no-poll
-					no-resolv
-					server=127.0.0.1#$china_dns_port
-				EOF
+				launch_bin "$(first_type chinadns-ng)" chinadns-ng -l $china_dns_port -4 china -p 3 -c ${chinadns/:/#} -t 127.0.0.1#$dns_port -N -f -r || return 1
+				remember_listener "$DNS_LISTENERS" udp "$china_dns_port" || return 1
+				use_chinadns=1
 			fi
 		fi
 	fi
@@ -416,61 +426,168 @@ gen_config_file() { #server1 type2 code3 local_port4 socks_port5 threads5
 		/usr/share/shadowsocksr/genred2config.sh $config_file $2 $(uci_get_by_name $1 iface "br-lan") $4
 		;;
 	esac
-	sed -i 's/\\//g' $TMP_PATH/*-ssr-*.json
+	[ "$3" = "2" ] || sed -i 's/\\//g' $TMP_PATH/*-ssr-*.json
+}
+
+remember_listener() {
+	local born
+	born=$(ssr_process_start_time "$last_pid")
+	[ -n "$born" ] || return 1
+	if ! printf '%s %s %s %s\n' "$2" "$3" "$last_pid" "$born" >>"$1"; then
+		[ "$(ssr_process_start_time "$last_pid")" != "$born" ] || kill "$last_pid" 2>/dev/null
+		return 1
+	fi
+}
+
+stop_listeners() {
+	local state="$1" protocol port pid born survivors waited=0
+	[ -f "$state" ] || return 0
+	while read -r protocol port pid born; do
+		[ -n "$born" ] && [ "$(ssr_process_start_time "$pid")" = "$born" ] || continue
+		kill "$pid" 2>/dev/null
+	done <"$state"
+	while [ "$waited" -lt 3 ]; do
+		survivors=
+		while read -r protocol port pid born; do
+			[ -n "$born" ] && [ "$(ssr_process_start_time "$pid")" = "$born" ] && survivors=1
+		done <"$state"
+		[ -n "$survivors" ] || break
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if [ "$waited" -ge 3 ]; then
+		while read -r protocol port pid born; do
+			[ -n "$born" ] && [ "$(ssr_process_start_time "$pid")" = "$born" ] || continue
+			kill -KILL "$pid" 2>/dev/null
+		done <"$state"
+		while read -r protocol port pid born; do
+			if [ -n "$born" ] && [ "$(ssr_process_start_time "$pid")" = "$born" ]; then
+				diag_log "waiting to reuse a local listener until its prior owner exits (port=$port)"
+				return 1
+			fi
+		done <"$state"
+	fi
+	rm -f "$state"
+}
+
+stop_udp() {
+	stop_listeners "$UDP_LISTENERS" && rm -f "$UDP_APPLIED"
+}
+
+wait_for_listeners() {
+	local state="$1" waited=0
+	while ! ssr_listeners_ready "$state"; do
+		[ "$waited" -lt 5 ] || return 1
+		sleep 1
+		waited=$((waited + 1))
+	done
 }
 
 start_udp() {
-	local type=$(uci_get_by_name $UDP_RELAY_SERVER type)
-	redir_udp=1
+	local type mode=udp udp_config_file="$TMP_PATH/udp-only-ssr-reudp.json"
+	local program backend_port="$tmp_udp_port" last_pid
+	type=$(uci_get_by_name "$UDP_RELAY_SERVER" type)
 	case "$type" in
-	ss | ssr)
-		gen_config_file $UDP_RELAY_SERVER $type 2 $tmp_udp_port
-		ss_program="$(first_type ${type}local ${type}-redir)"
-		ln_start_bin $ss_program ${type}-redir -c $udp_config_file
-		echolog "UDP TPROXY Relay:$(get_name $type) Started!"
-		;;
-	v2ray)
-		gen_config_file $UDP_RELAY_SERVER $type 2 $tmp_udp_port
-		ln_start_bin $(first_type xray v2ray) v2ray run -config $udp_config_file
-		echolog "UDP TPROXY Relay:$($(first_type "xray" "v2ray") version | head -1) Started!"
-		;;
-	trojan) #client
-		gen_config_file $UDP_RELAY_SERVER $type 2 $tmp_udp_local_port
-		ln_start_bin $(first_type trojan) $type --config $udp_config_file
-		ln_start_bin $(first_type ipt2socks) ipt2socks -U -b 0.0.0.0 -4 -s 127.0.0.1 -p $tmp_udp_local_port -l $tmp_udp_port
-		echolog "UDP TPROXY Relay:$($(first_type trojan) --version 2>&1 | head -1) Started!"
-		;;
-	naiveproxy)
-		echolog "NaïveProxy UDP TPROXY Relay not supported!"
-		redir_udp=0
-		ARG_UDP=""
-		;;
-	hysteria)
-		gen_config_file $UDP_RELAY_SERVER $type 2 $tmp_udp_port
-		ln_start_bin $(first_type hysteria) hysteria client --config $udp_config_file
-		echolog "UDP TPROXY Relay:$($(first_type "hysteria") --version | awk '{print $1,$3}') Started!"
-		;;
-	tuic)
-		gen_config_file $UDP_RELAY_SERVER $type 2 $tmp_udp_local_port
-		ln_start_bin $(first_type tuic-client) tuic-client --config $udp_config_file
-		ln_start_bin $(first_type ipt2socks) ipt2socks -U -b 0.0.0.0 -4 -s 127.0.0.1 -p $tmp_udp_local_port -l $tmp_udp_port
-		echolog "UDP TPROXY Relay:tuic-client $($(first_type tuic-client) --version) Started!"
-		;;
-	socks5)
-		# if [ "$(uci_get_by_name $UDP_RELAY_SERVER auth_enable 0)" == "1" ]; then
-		# 	local auth="-a $(uci_get_by_name $UDP_RELAY_SERVER username) -k $(uci_get_by_name $UDP_RELAY_SERVER password)"
-		# fi
-		# ln_start_bin $(first_type ipt2socks) ipt2socks $udp_config_file -U -4 -s $(uci_get_by_name $UDP_RELAY_SERVER server) -p $(uci_get_by_name $UDP_RELAY_SERVER server_port) -l $tmp_udp_port $auth
-		gen_config_file $UDP_RELAY_SERVER $type 2 $tmp_udp_port
-		ln_start_bin $(first_type redsocks2) redsocks2 -c $udp_config_file
-		echolog "UDP TPROXY Relay:Socks5 REDIRECT/TPROXY Started!"
-		;;
-	tun)
-		echolog "Network Tunnel UDP TPROXY Relay not supported!"
-		redir_udp=0
-		ARG_UDP=""
-		;;
+		ss|ssr) program=$(first_type "${type}local" "$type-redir") ;;
+		v2ray)
+			case "$(uci_get_by_name "$UDP_RELAY_SERVER" v2ray_protocol)" in
+				http) return 2 ;;
+			esac
+			program=$(first_type xray v2ray)
+			;;
+		trojan|tuic)
+			backend_port="$tmp_udp_local_port"
+			program=$(first_type "$type")
+			[ "$type" != "tuic" ] || program=$(first_type tuic-client)
+			[ -x "$(first_type ipt2socks)" ] || return 2
+			;;
+		hysteria) program=$(first_type hysteria) ;;
+		socks5) program=$(first_type redsocks2) ;;
+		*) return 2 ;;
 	esac
+	[ -x "$program" ] || return 2
+	gen_config_file "$UDP_RELAY_SERVER" "$type" 2 "$backend_port" || return 1
+	[ -s "$udp_config_file" ] || return 1
+	: > "$UDP_LISTENERS" || return 1
+	case "$type" in
+		ss|ssr|socks5) launch_bin "$program" "$type-udp" -c "$udp_config_file" || return 1 ;;
+		v2ray) launch_bin "$program" v2ray-udp run -config "$udp_config_file" || return 1 ;;
+		trojan|tuic) launch_bin "$program" "$type-udp" --config "$udp_config_file" || return 1 ;;
+		hysteria) launch_bin "$program" hysteria-udp client --config "$udp_config_file" || return 1 ;;
+	esac
+	if [ "$backend_port" != "$tmp_udp_port" ]; then
+		remember_listener "$UDP_LISTENERS" tcp "$backend_port" || return 1
+		launch_bin "$(first_type ipt2socks)" ipt2socks-udp -U -b 0.0.0.0 -4 \
+			-s 127.0.0.1 -p "$backend_port" -l "$tmp_udp_port" || return 1
+	fi
+	remember_listener "$UDP_LISTENERS" udp "$tmp_udp_port" &&
+		wait_for_listeners "$UDP_LISTENERS" || return 1
+	diag_log "UDP backend is listening (type=$type port=$tmp_udp_port)"
+}
+
+apply_udp() {
+	local UDP_RELAY_SERVER udp_server rc state=starting requested signature
+	requested=$(uci_get_by_type global udp_relay_server nil)
+	UDP_RELAY_SERVER="$requested"
+	[ "$UDP_RELAY_SERVER" != "same" ] || UDP_RELAY_SERVER="$GLOBAL_SERVER"
+	if [ "$UDP_RELAY_SERVER" != "nil" ] &&
+		[ "$(cat "$UDP_APPLIED" 2>/dev/null)" = "$UDP_RELAY_SERVER" ] &&
+		ssr_listeners_ready "$UDP_LISTENERS" && /usr/bin/ssr-rules -H; then
+		diag_log "UDP apply skipped: requested listener and routes are already active"
+		return 0
+	fi
+	# Detach the previous generation before stopping its listener.
+	if ! /usr/bin/ssr-rules -x; then
+		diag_log "ERROR: could not detach previous UDP rules"
+		: > "$UDP_RETRY"
+		return 1
+	fi
+	if ! stop_udp; then
+		: > "$UDP_RETRY"
+		return 1
+	fi
+	rm -f "$UDP_RETRY"
+	redir_udp=0
+	[ "$UDP_RELAY_SERVER" != "nil" ] || return 0
+	[ "$(uci_get_by_name "$GLOBAL_SERVER" kcp_enable 0)" != "1" ] || return 0
+	signature=$(tcp_signature) || return 1
+	if [ "$UDP_RELAY_SERVER" = "$GLOBAL_SERVER" ]; then
+		udp_server="$MAIN_IP"
+	else
+		udp_server=$(get_host_ip "$UDP_RELAY_SERVER" udp)
+	fi
+	if ! is_ipv4 "$udp_server"; then
+		state=resolve
+		rc=1
+	else
+		start_udp
+		rc=$?
+		if [ "$rc" = "0" ]; then
+			if [ "$requested" != "$(uci_get_by_type global udp_relay_server nil)" ] ||
+				[ "$signature" != "$(tcp_signature)" ]; then
+				state=superseded
+				rc=1
+			elif ! printf '%s\n' "$UDP_RELAY_SERVER" > "$UDP_APPLIED"; then
+				state=publish
+				rc=1
+			else
+				state=rules
+				start_rules udp "$udp_server"
+				rc=$?
+			fi
+		fi
+	fi
+	if [ "$rc" != "0" ]; then
+		# Never close a listener if an active jump could not be removed.
+		/usr/bin/ssr-rules -x && stop_udp
+		[ "$rc" = "2" ] || : > "$UDP_RETRY"
+		diag_log "UDP apply failed (stage=$state rc=$rc); TCP and DNS left running"
+		echolog "UDP 代理未启用（$state，状态 $rc）"
+		return 1
+	fi
+	redir_udp=1
+	diag_log "UDP apply completed"
+	return 0
 }
 
 start_shunt() {
@@ -646,9 +763,8 @@ Start_Run() {
 		local password=$(uci_get_by_name $GLOBAL_SERVER kcp_password)
 		local kcp_param=$(uci_get_by_name $GLOBAL_SERVER kcp_param)
 		[ "$password" != "" ] && password="--key "$password
-		service_start /usr/bin/kcptun-client -r $kcp_server:$kcp_port -l :$server_port $password $kcp_param
+		service_start /usr/bin/kcptun-client -r $kcp_server:$kcp_port -l :$server_port $password $kcp_param 1000>&- || return 1
 		kcp_enable_flag=1
-		ARG_UDP=""
 	fi
 	if [ "$_local" == "1" ]; then
 		local socks_port=$(uci_get_by_type socks5_proxy local_port)
@@ -731,27 +847,9 @@ load_config() {
 		start_local
 		return 1
 	fi
-	UDP_RELAY_SERVER=$(uci_get_by_type global udp_relay_server nil)
 	SHUNT_SERVER=$(uci_get_by_type global netflix_server nil)
 	tcp_config_file=$TMP_PATH/tcp-only-ssr-retcp.json
-	case "$UDP_RELAY_SERVER" in
-	nil)
-		mode="tcp"
-		;;
-	$GLOBAL_SERVER | same)
-		mode="tcp,udp"
-		tcp_config_file=$TMP_PATH/tcp-udp-ssr-retcp.json
-		ARG_UDP="-u"
-		UDP_RELAY_SERVER=$GLOBAL_SERVER
-		;;
-	*)
-		mode="udp"
-		udp_config_file=$TMP_PATH/udp-only-ssr-reudp.json
-		ARG_UDP="-U"
-		start_udp
-		mode="tcp"
-		;;
-	esac
+	mode="tcp"
 	case "$LOCAL_SERVER" in
 	nil)
 		_local="0"
@@ -799,23 +897,11 @@ load_config() {
 }
 
 check_server() {
-	ENABLE_SERVER=$(uci_get_by_type global global_server nil)
-	if [ "$ENABLE_SERVER" == "nil" ]; then
-		return 1
-	else
-		local STYPE=$(uci_get_by_name $ENABLE_SERVER type nil)
-		if [ "$STYPE" == "nil" ]; then
-			local CFGID=$(uci_get_by_cfgid servers type nil)
-			if [ "$CFGID" == "nil" ]; then
-				uci_set_by_type global global_server 'nil'
-			else
-				uci_set_by_type global global_server $CFGID
-			fi
-			unset_lock
-			/etc/init.d/shadowsocksr restart
-			exit 0
-		fi
-	fi
+	local server="$1" fallback
+	[ "$server" != "nil" ] || return 0
+	[ "$(uci_get_by_name "$server" type nil)" = "nil" ] || return 0
+	fallback=$(uci_get_by_cfgid servers type nil)
+	uci_set_by_type global global_server "$fallback"
 }
 
 start_server() {
@@ -882,44 +968,22 @@ start_switch() {
 
 start_monitor() {
 	if [ $(uci_get_by_type global monitor_enable 1) == "1" ]; then
-		let total_count=server_count+redir_tcp+redir_udp+kcp_enable_flag+local_enable+pdnsd_enable_flag
+		let total_count=server_count+redir_tcp+redir_udp+kcp_enable_flag+local_enable
 		if [ $total_count -gt 0 ]; then
-			service_start /usr/bin/ssr-monitor $server_count $redir_tcp $redir_udp $kcp_enable_flag $local_enable $pdnsd_enable_flag 1000>&-
+			service_start /usr/bin/ssr-monitor $server_count $redir_tcp $redir_udp $kcp_enable_flag $local_enable 1000>&-
 		fi
 	fi
 }
 
-flush_hnat_foe() {
-	if [ -w "/sys/kernel/debug/hnat/hnat_entry" ]; then
-		echo "3 -1" > /sys/kernel/debug/hnat/hnat_entry 2>/dev/null || true
-		echo "5 -1" > /sys/kernel/debug/hnat/hnat_entry 2>/dev/null || true
-		diag_log "flushed HNAT PPE0/PPE1 FOE tables to prevent pre-boot direct flows bypassing SSR+"
-	fi
-}
-
 start_rules() {
-	: > "$TMP_PATH/extra_server_ips.txt" 2>/dev/null || true
-	local server=$(get_host_ip $GLOBAL_SERVER)
-	if ! is_ipv4 "$server"; then
-		echolog "错误：主节点 IP 无效 ($server)，跳过安装 iptables 规则，等待 WAN 就绪后由热插拔自动重试！"
-		diag_log "ERROR: start_rules aborted because GLOBAL_SERVER($GLOBAL_SERVER) resolved to invalid ip='$server'"
-		return 1
-	fi
+	local phase="$1" udp_server="$2" server="$MAIN_IP"
 	local local_port=$(uci_get_by_name $GLOBAL_SERVER local_port)
 	#local lan_ac_ips=$(uci_get_by_type access_control lan_ac_ips)
         #lan_ac_ips=$(seq 40 254 | awk '{printf "192.168.111.%s ", $1}')
         lan_ac_ips=$(seq 40 254 | awk '$1!=113{printf "192.168.111.%s ", $1}')
 
 	local lan_ac_mode=$(uci_get_by_type access_control lan_ac_mode)
-	if [ "$kcp_enable_flag" == "0" -a "$redir_udp" == "1" ]; then
-		local udp_server=$(get_host_ip $UDP_RELAY_SERVER)
-		if ! is_ipv4 "$udp_server"; then
-			diag_log "WARN: UDP_RELAY_SERVER($UDP_RELAY_SERVER) resolved to '$udp_server', falling back to main server=$server"
-			udp_server="$server"
-		fi
-		local udp_local_port=$tmp_udp_port
-	fi
-	if [ "$shunt" != "0" ]; then
+	if [ "$phase" = "tcp" ] && [ "${shunt:-0}" != "0" ]; then
 		local shunt_ip=$(get_host_ip $SHUNT_SERVER)
 	fi
 	if [ -n "$lan_ac_ips" ]; then
@@ -950,12 +1014,14 @@ start_rules() {
 	fi
 	local all_wan_bp_ips="$(uci_get_by_type access_control wan_bp_ips) $extra_bp_ips"
 
-	/usr/share/shadowsocksr/gfw2ipset.sh
+	if [ "$phase" = "udp" ]; then
+		set -- -T -U -S "$udp_server" -L "$tmp_udp_port"
+	else
+		set --
+	fi
 	/usr/bin/ssr-rules \
 		-s "$server" \
 		-l "$local_port" \
-		-S "$udp_server" \
-		-L "$udp_local_port" \
 		-a "$ac_ips" \
 		-i "/etc/ssrplus/china_ssr.txt" \
 		-b "$all_wan_bp_ips" \
@@ -969,12 +1035,7 @@ start_rules() {
 		-N "$shunt_ip" \
 		-M "$(uci_get_by_type global netflix_proxy 0)" \
 		-I "/etc/ssrplus/netflixip.list" \
-		$(get_arg_out) $(gfwmode) $ARG_UDP
-	local rc=$?
-	if [ "$rc" -eq 0 ]; then
-		flush_hnat_foe
-	fi
-	return $rc
+		$(get_arg_out) $(gfwmode) "$@"
 }
 
 wait_for_wan_and_time() {
@@ -993,8 +1054,8 @@ wait_for_wan_and_time() {
 			i=$((i + 1))
 		done
 		if [ "$i" -ge "$timeout" ]; then
-			diag_log "WARN: WAN default route not ready after ${timeout}s, continuing best-effort"
-			echolog "[INIT-WAN] 警告：等待 WAN 默认路由超时(${timeout}s)，继续启动（待 WAN 上线后热插拔自动自愈）"
+			diag_log "WARN: WAN default route not ready after ${timeout}s; proxy start deferred"
+			echolog "[INIT-WAN] 警告：等待 WAN 默认路由超时(${timeout}s)，待 WAN 上线后重试"
 			return 1
 		fi
 	fi
@@ -1020,106 +1081,406 @@ wait_for_wan_and_time() {
 	return 0
 }
 
+mosdns_ready() {
+	local enabled port
+	enabled=$(uci -q get mosdns.config.enabled)
+	[ -n "$enabled" ] || enabled=$(uci -q get mosdns.@mosdns[0].enabled)
+	[ "$enabled" = "1" ] || return 0
+	if [ -r /lib/functions/mosdns-health.sh ]; then
+		. /lib/functions/mosdns-health.sh
+		mosdns_dns_ready
+		return $?
+	fi
+	port=$(uci -q get mosdns.config.listen_port)
+	port="${port:-5335}"
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	netstat -ulnp 2>/dev/null | awk -v port="$port" \
+		'$1 ~ /^udp6?$/ && $4 ~ (":" port "$") && $NF ~ /^[0-9]+\/mosdns$/ {ready=1} END {exit !ready}'
+}
+
 wait_for_mosdns() {
-	local mosdns_en
-	mosdns_en="$(uci -q get mosdns.config.enabled)"
-	[ -n "$mosdns_en" ] || mosdns_en="$(uci -q get mosdns.@mosdns[0].enabled)"
-	if [ "$mosdns_en" = "1" ]; then
-		local mosdns_port
-		mosdns_port="$(uci -q get mosdns.config.listen_port)"
-		[ -n "$mosdns_port" ] || mosdns_port="5335"
-		echolog "[INIT-B006-③] 发现 MosDNS 已开启(port=$mosdns_port)，等待其完全启动（加载规则与绑定端口）..."
-		diag_log "wait_for_mosdns: enabled=1 port=$mosdns_port, probing readiness..."
-		local timeout=60
-		local i=0
-		while [ "$i" -lt "$timeout" ]; do
-			if pgrep -x "mosdns" >/dev/null 2>&1; then
-				# Verify mosdns is actively listening on UDP/TCP socket
-				if netstat -unlp 2>/dev/null | grep -q "/mosdns" || netstat -tlnp 2>/dev/null | grep -q "/mosdns"; then
-					echolog "[INIT-B006-④] 检查通过：MosDNS 已完全启动并建立监听 (${i}s, port=$mosdns_port)"
-					diag_log "wait_for_mosdns: READY in ${i}s (port=$mosdns_port)"
-					sleep 1
-					return 0
-				fi
-			fi
-			sleep 1
-			i=$((i + 1))
-		done
-		echolog "[INIT-B006-❌] 等待 MosDNS 完全启动超时(60s)，强制继续执行"
-		diag_log "WARN: wait_for_mosdns TIMEOUT after 60s (pgrep=$(pgrep -x mosdns 2>/dev/null || echo none))"
-	else
-		diag_log "wait_for_mosdns: mosdns not enabled (mosdns.config.enabled=${mosdns_en:-unset})"
+	local waited=0
+	while ! mosdns_ready; do
+		if [ "$waited" -ge 60 ]; then
+			diag_log "MosDNS configured DNS socket unavailable; proxy start deferred"
+			return 1
+		fi
+		[ "$waited" -ne 0 ] || diag_log "waiting for MosDNS DNS socket"
+		sleep 1
+		waited=$((waited + 1))
+	done
+	[ "$waited" -eq 0 ] || diag_log "MosDNS DNS socket ready after ${waited}s"
+}
+
+tcp_signature() {
+	local config
+	config=$(uci -q show "$NAME") || return 1
+	printf '%s\n' "$config" | sed '/^shadowsocksr\.[^.]*\.\(udp_relay_server\|ip\)=/d' | sha256sum | awk '{print $1}'
+}
+
+tcp_listening() {
+	local port="$1" pid
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	for pid in $(ssr_listening_pids tcp "$port"); do
+		# Match the owning SSR process, including ipt2socks which has no
+		# config file argument. The checked listener must be on the main port.
+		if tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Fq "$TMP_PATH/"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+load_tcp_state() {
+	[ -s "$TCP_STATE" ] || return 1
+	read -r TCP_SIGNATURE GLOBAL_SERVER MAIN_IP TCP_PORT < "$TCP_STATE"
+}
+
+tcp_rules_ready() {
+	iptables -w 10 -t nat -S PREROUTING 2>/dev/null | grep -q ' -j SS_SPEC_WAN_AC$'
+}
+
+tcp_ready() {
+	load_tcp_state && tcp_listening "$TCP_PORT" && tcp_rules_ready
+}
+
+restore_tcp_rules() {
+	tcp_listening "$TCP_PORT" || return 1
+	tcp_rules_ready && return 0
+	# A firewall reload can remove the jump while the existing listener
+	# remains healthy. Restore the current rules before considering restart.
+	/usr/bin/ssr-rules -R
+	tcp_rules_ready
+}
+
+local_dns_forwarders_ready() {
+	local port
+	for port in $(awk '
+		/^server=/ && match($0, /127\.0\.0\.1#[0-9]+$/) {
+			port=substr($0, RSTART+10); if (!seen[port]++) print port
+		}' "$TMP_DNSMASQ_PATH"/*.conf 2>/dev/null); do
+		if ! ssr_listening_pids udp "$port" | grep -q .; then
+			diag_log "DNS apply deferred: no UDP listener on local forwarding port $port"
+			return 1
+		fi
+	done
+}
+
+prepare_dns_helpers() {
+	stop_listeners "$DNS_LISTENERS" || return 1
+	if ! start_dns || { [ -s "$DNS_LISTENERS" ] && ! wait_for_listeners "$DNS_LISTENERS"; }; then
+		diag_log "DNS apply deferred: a configured helper is not listening"
+		stop_listeners "$DNS_LISTENERS"
+		return 1
 	fi
 }
 
-start() {
-    ulimit -Hn 65535
-    ulimit -n 65535
-	set_lock || return 1
+activate_dns() {
+	local use_chinadns
+	[ ! -f "$DNS_INCLUDE" ] || return 0
+	prepare_dns_helpers || return 1
+	if [ "$use_chinadns" = "1" ]; then
+		cat <<-EOF > "$TMP_DNSMASQ_PATH/chinadns_forward.conf"
+			no-poll
+			no-resolv
+			server=127.0.0.1#$china_dns_port
+		EOF
+	fi
+	if /usr/share/shadowsocksr/gfw2ipset.sh &&
+		dnsmasq --test -C /dev/null --conf-dir="$TMP_DNSMASQ_PATH" >/dev/null 2>&1 &&
+		{ [ ! -s "$DNS_LISTENERS" ] || ssr_listeners_ready "$DNS_LISTENERS"; } &&
+		local_dns_forwarders_ready &&
+		[ "$1" = "$(tcp_signature)" ] &&
+		printf 'conf-dir=%s\n' "$TMP_DNSMASQ_PATH" > "$DNS_INCLUDE"; then
+		if /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+			diag_log "DNS settings applied after TCP startup"
+			return 0
+		fi
+		rm -f "$DNS_INCLUDE"
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 ||
+			diag_log "ERROR: dnsmasq recovery failed after removing SSR settings"
+	fi
+	rm -f "$DNS_INCLUDE"
+	stop_listeners "$DNS_LISTENERS"
+	diag_log "ERROR: did not apply SSR DNS settings"
+	return 1
+}
+
+dns_runtime_ready() {
+	[ -f "$DNS_INCLUDE" ] || return 1
+	if [ -s "$DNS_LISTENERS" ]; then
+		ssr_listeners_ready "$DNS_LISTENERS"
+	else
+		[ "$(uci_get_by_type global pdnsd_enable 0)" = "0" ]
+	fi
+}
+
+recover_dns_locked() {
+	local use_chinadns
+	dns_runtime_ready && return 0
+	if [ -z "$TCP_SIGNATURE" ] || [ "$(tcp_signature)" != "$TCP_SIGNATURE" ]; then
+		diag_log "DNS recovery deferred: proxy configuration has changed"
+		return 1
+	fi
+	if [ ! -f "$DNS_INCLUDE" ]; then
+		mosdns_ready && activate_dns "$TCP_SIGNATURE"
+		return $?
+	fi
+
+	# The saved forwarding ports are still valid for this application.
+	# Restore the owned listeners in place before replacing DNS settings.
+	if prepare_dns_helpers && [ "$(tcp_signature)" = "$TCP_SIGNATURE" ] &&
+		dns_runtime_ready && local_dns_forwarders_ready; then
+		diag_log "DNS helpers recovered under the current proxy configuration"
+		return 0
+	fi
+	if rm -f "$DNS_INCLUDE"; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 ||
+			diag_log "ERROR: dnsmasq failed to restore its settings without SSR forwarding"
+	else
+		diag_log "ERROR: DNS recovery could not remove the SSR forwarding file"
+	fi
+	stop_listeners "$DNS_LISTENERS"
+	diag_log "ERROR: SSR DNS helpers could not recover; forwarding fallback requested"
+	return 1
+}
+
+start_locked() {
+	local signature rc=0 waited=0
+	ulimit -Hn 65535 2>/dev/null
+	ulimit -n 65535 2>/dev/null
 	echolog "----------start------------"
-	diag_log "start() begin (boot=${SSR_BOOTING:-0} switch_server=${switch_server:-none})"
-	mkdir -p /var/run /var/lock /var/log /tmp/dnsmasq.d $TMP_BIN_PATH $TMP_DNSMASQ_PATH
-	# Rotate xray error log if it grows beyond 128KB so tmpfs RAM never fills
+	diag_log "start() begin (boot=${SSR_BOOTING:-0})"
+	mkdir -p /var/run /var/lock /var/log /tmp/dnsmasq.d "$TMP_BIN_PATH" "$TMP_DNSMASQ_PATH" || return 1
+	rm -f "$STOPPED"
 	if [ -f /var/log/xray_error.log ]; then
 		local xlog_sz
 		xlog_sz=$(wc -c < /var/log/xray_error.log 2>/dev/null || echo 0)
 		[ "$xlog_sz" -gt 131072 ] && mv -f /var/log/xray_error.log /var/log/xray_error.log.prev 2>/dev/null || true
 	fi
-	if [ "${SSR_BOOTING:-0}" = "1" ] || ! ip -4 route show default 2>/dev/null | grep -q .; then
-		wait_for_wan_and_time
+
+	GLOBAL_SERVER="${switch_server:-$(uci_get_by_type global global_server nil)}"
+	if [ -z "$switch_server" ]; then
+		check_server "$GLOBAL_SERVER" || return 1
+		GLOBAL_SERVER=$(uci_get_by_type global global_server nil)
 	fi
-	wait_for_mosdns
-	echo "conf-dir=${TMP_DNSMASQ_PATH}" >"/tmp/dnsmasq.d/dnsmasq-ssrplus.conf"
-	local rules_rc=0
-	if load_config; then
-		Start_Run
-		start_rules
-		rules_rc=$?
-		start_dns
+	if [ "$GLOBAL_SERVER" != "nil" ]; then
+		wait_for_wan_and_time && wait_for_mosdns || return 1
+		: > "$TMP_PATH/extra_server_ips.txt" || return 1
+		MAIN_IP=$(get_host_ip "$GLOBAL_SERVER")
+		if ! is_ipv4 "$MAIN_IP"; then
+			diag_log "main node IPv4 address unavailable; proxy start deferred"
+			return 1
+		fi
+		signature=$(tcp_signature) || return 1
+		load_config && Start_Run || return 1
+		TCP_PORT=$(uci_get_by_name "$GLOBAL_SERVER" local_port)
+		while ! tcp_listening "$TCP_PORT"; do
+			if [ "$waited" -ge 5 ]; then
+				diag_log "main TCP listener unavailable; rules and DNS skipped"
+				return 1
+			fi
+			sleep 1
+			waited=$((waited + 1))
+		done
+		if [ "$signature" != "$(tcp_signature)" ]; then
+			diag_log "TCP apply deferred: configuration changed while waiting for the listener"
+			return 1
+		fi
+		if ! start_rules tcp; then
+			diag_log "ERROR: TCP rules failed; DNS configuration skipped"
+			return 1
+		fi
+		printf '%s %s %s %s\n' "$signature" "$GLOBAL_SERVER" "$MAIN_IP" "$TCP_PORT" > "$TCP_STATE" || return 1
+		rm -f "$BOOT_PENDING"
+		# Initial TCP setup owns its DNS dependency. The optional UDP
+		# transaction below never changes the running DNS configuration.
+		activate_dns "$signature" || rc=1
+		apply_udp || rc=1
 		add_cron
 		start_switch
 	else
-		echolog "未启动主节点，禁止连接的域名正在加载。"
-		cat /etc/ssrplus/deny.list | sed '/^$/d' | sed '/#/d' | sed "/.*/s/.*/address=\/&\//" >$TMP_DNSMASQ_PATH/denylist.conf
-		echolog "禁止连接的域名加载完毕。"
-		if [ "$(uci_get_by_type global adblock 0)" == "1" ]; then
-			echolog "未启动主节点，广告过滤正在加载。"
-			cp -f /etc/ssrplus/ad.conf $TMP_DNSMASQ_PATH/
+		load_config
+		sed '/^$/d; /#/d; s|.*|address=/&/|' /etc/ssrplus/deny.list > "$TMP_DNSMASQ_PATH/denylist.conf"
+		if [ "$(uci_get_by_type global adblock 0)" = "1" ]; then
+			cp -f /etc/ssrplus/ad.conf "$TMP_DNSMASQ_PATH/"
 			if [ -f "$TMP_DNSMASQ_PATH/ad.conf" ]; then
-				for line in $(cat /etc/ssrplus/black.list); do sed -i "/$line/d" $TMP_DNSMASQ_PATH/ad.conf; done
-				for line in $(cat /etc/ssrplus/white.list); do sed -i "/$line/d" $TMP_DNSMASQ_PATH/ad.conf; done
-				for line in $(cat /etc/ssrplus/deny.list); do sed -i "/$line/d" $TMP_DNSMASQ_PATH/ad.conf; done
+				for line in $(cat /etc/ssrplus/black.list /etc/ssrplus/white.list /etc/ssrplus/deny.list); do
+					sed -i "/$line/d" "$TMP_DNSMASQ_PATH/ad.conf"
+				done
 			fi
-			echolog "广告过滤加载完毕。"
 		fi
+		printf 'conf-dir=%s\n' "$TMP_DNSMASQ_PATH" > "$DNS_INCLUDE" &&
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1 || rc=1
 	fi
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
-	check_server
 	start_server
 	start_monitor
 	clean_log
-	local nat_cnt mangle_cnt xray_pid mosdns_pid
-	nat_cnt=$(iptables -w 10 -t nat -S PREROUTING 2>/dev/null | grep -c "SS_SPEC_WAN_AC" || echo 0)
-	mangle_cnt=$(iptables -w 10 -t mangle -S PREROUTING 2>/dev/null | grep -c "SS_SPEC_TPROXY" || echo 0)
-	xray_pid=$($PS -w 2>/dev/null | grep -v grep | grep -E "ssr-retcp|xray|v2ray" | awk '{print $1}' | tr '\n' ',' | sed 's/,$//')
-	mosdns_pid=$(pgrep -x mosdns 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-	diag_log "start() done: global=${GLOBAL_SERVER:-nil} rules_rc=$rules_rc nat_pre=$nat_cnt mangle_pre=$mangle_cnt proxy_pid=${xray_pid:-NONE} mosdns_pid=${mosdns_pid:-NONE}"
+	diag_log "start() done (tcp=$redir_tcp udp=$redir_udp rc=$rc)"
 	echolog "-----------end------------"
+	return "$rc"
+}
+
+start() {
+	set_lock || return 1
+	local rc=0
+	if tcp_ready; then
+		diag_log "start() skipped: TCP service is already running"
+	else
+		start_locked || rc=$?
+	fi
 	unset_lock
+	return "$rc"
 }
 
 boot() {
 	SSR_BOOTING=1
-	echolog "boot！"
 	diag_log "boot() invoked (START=99)"
-	mkdir -p /var/run /var/lock /var/log /tmp/dnsmasq.d $TMP_BIN_PATH $TMP_DNSMASQ_PATH
-	start
+	set_lock || return 1
+	local rc=0
+	if ! tcp_ready; then
+		mkdir -p "$TMP_PATH" && : > "$BOOT_PENDING"
+		start_locked || rc=$?
+	fi
+	unset_lock
+	return "$rc"
 }
 
 stop() {
 	set_lock || return 1
+	local rc=0
+	stop_locked || rc=$?
+	if [ "$rc" = "0" ]; then
+		rm -f "$BOOT_PENDING"
+		: > "$STOPPED"
+	fi
+	unset_lock
+	return "$rc"
+}
+
+restart_locked() {
+	local rc=0
+	# The stopping process can be the monitor that requested this restart.
+	trap '' TERM
+	stop_locked || rc=$?
+	trap - TERM
+	[ "$rc" = "0" ] && start_locked
+}
+
+restart() {
+	set_lock || return 1
+	local rc=0
+	restart_locked || rc=$?
+	unset_lock
+	return "$rc"
+}
+
+reload() {
+	set_lock || return 1
+	local requested rc=0
+	requested=$(tcp_signature)
+	if [ -n "$requested" ] && load_tcp_state && [ "$requested" = "$TCP_SIGNATURE" ]; then
+		if restore_tcp_rules; then
+			diag_log "reload() applying UDP with the current TCP and DNS services"
+			apply_udp || rc=$?
+		else
+			diag_log "reload() deferred UDP: main TCP listener or rules are unavailable"
+			rc=1
+		fi
+	else
+		restart_locked || rc=$?
+	fi
+	unset_lock
+	return "$rc"
+}
+
+watchdog_proxy_failed() {
+	local chain
+	[ -x /usr/bin/ssr-check ] || return 1
+	case "$(uci_get_by_type access_control router_proxy 1)" in
+		1)
+			case "$(uci_get_by_type global run_mode)" in
+				gfw|router|all) chain=SS_SPEC_WAN_AC ;;
+			esac
+			;;
+		2) chain=SS_SPEC_ROUTER ;;
+	esac
+	if [ -z "$chain" ] ||
+		! iptables -w 10 -t nat -S OUTPUT 2>/dev/null | awk -v target="$chain" '
+			$1 == "-A" && $2 == "OUTPUT" && / -p tcp / && /_SS_SPEC_RULE_/ &&
+				$(NF-1) == "-j" && $NF == target {found=1}
+			END {exit !found}'; then
+		diag_log "watchdog probe skipped: SSR TCP OUTPUT policy is unavailable"
+		return 1
+	fi
+	! /usr/bin/ssr-check www.google.com 80 5 1 >/dev/null 2>&1
+}
+
+recover() {
+	set_lock || return 1
+	if [ -f "$STOPPED" ]; then
+		diag_log "recover() skipped: service was stopped"
+		unset_lock
+		return 0
+	fi
+	local requested rc=0 udp_server host live_ips main_changed
+	switch_server=
+	requested=$(uci_get_by_type global global_server nil)
+	if [ "$1" = "dns" ]; then
+		if [ "$requested" != "nil" ] && tcp_ready; then
+			recover_dns_locked || rc=$?
+		fi
+		unset_lock
+		return "$rc"
+	fi
+	if [ "$requested" != "nil" ]; then
+		if load_tcp_state && restore_tcp_rules; then
+			if [ "$1" != "udp" ] && ! dns_runtime_ready; then
+				recover_dns_locked || rc=1
+			fi
+			if [ "$1" = "wan" ] && [ "$requested" = "$GLOBAL_SERVER" ]; then
+				host=$(uci_get_by_name "$GLOBAL_SERVER" server)
+				if [ -n "$host" ] && ! is_ipv4 "$host"; then
+					live_ips=$(resolve_host_ipv4s "$host")
+					if [ -n "$live_ips" ] && ! printf '%s\n' "$live_ips" | grep -Fxq "$MAIN_IP"; then
+						main_changed=1
+					fi
+				fi
+			fi
+			udp_server=$(uci_get_by_type global udp_relay_server nil)
+			if [ "$1" = "watchdog" ] && [ "$rc" = "0" ] &&
+				[ "$(tcp_signature)" = "$TCP_SIGNATURE" ] && mosdns_ready &&
+				ip -4 route show default 2>/dev/null | grep -q . &&
+				watchdog_proxy_failed; then
+				diag_log "recover() confirmed that the proxy still fails its watchdog probe"
+				restart_locked || rc=$?
+			elif [ "$main_changed" = "1" ] && mosdns_ready; then
+				diag_log "recover() detected a changed main node IPv4 address"
+				restart_locked || rc=$?
+			elif [ -f "$UDP_RETRY" ] || { [ "$udp_server" != "nil" ] &&
+				{ ! ssr_listeners_ready "$UDP_LISTENERS" || ! /usr/bin/ssr-rules -H; }; }; then
+				diag_log "recover() attempting UDP-only recovery"
+				apply_udp || rc=1
+			else
+				diag_log "recover() skipped: live proxy services are healthy"
+			fi
+		elif [ "$1" != "udp" ] && ip -4 route show default 2>/dev/null | grep -q . && mosdns_ready; then
+			[ ! -f "$BOOT_PENDING" ] || SSR_BOOTING=1
+			diag_log "recover() attempting to restore TCP service"
+			restart_locked || rc=$?
+		fi
+	fi
+	unset_lock
+	return "$rc"
+}
+
+stop_locked() {
 	diag_log "stop() invoked"
-	/usr/bin/ssr-rules -f
+	/usr/bin/ssr-rules -f || return 1
+	stop_udp || return 1
+	rm -f "$UDP_RETRY"
+	stop_listeners "$DNS_LISTENERS" || return 1
+	rm -f "$TCP_STATE"
 	local srulecount=$(iptables -w 10 -L | grep SSR-SERVER-RULE | wc -l)
 	if [ $srulecount -gt 0 ]; then
 		iptables -w 10 -F SSR-SERVER-RULE
@@ -1155,12 +1516,16 @@ stop() {
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1
 	fi
 	del_cron
-	unset_lock
+	return 0
 }
 
 reset() {
-	stop
-	set_lock
+	set_lock || return 1
+	stop_locked || {
+		unset_lock
+		return 1
+	}
+	rm -f "$BOOT_PENDING"
 	rm -rf /etc/config/shadowsocksr $LOG_FILE
 	touch /etc/config/shadowsocksr $LOG_FILE
 	uci -q batch <<-EOF >/dev/null
