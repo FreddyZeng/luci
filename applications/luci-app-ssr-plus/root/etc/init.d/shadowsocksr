@@ -82,6 +82,26 @@ uci_get_by_cfgid() {
 	echo ${ret:=$3}
 }
 
+resolve_dns_port() {
+	local port="5335" enabled mport
+	if [ "$(uci_get_by_type global pdnsd_enable 0)" = "0" ]; then
+		enabled=$(uci -q get mosdns.config.enabled)
+		[ -n "$enabled" ] || enabled=$(uci -q get mosdns.@mosdns[0].enabled)
+		if [ "$enabled" = "1" ]; then
+			if [ -r /lib/functions/mosdns-health.sh ]; then
+				mport=$(. /lib/functions/mosdns-health.sh && mosdns_dns_port 2>/dev/null)
+			else
+				mport=$(uci -q get mosdns.config.listen_port)
+			fi
+			case "$mport" in
+				''|*[!0-9]*) ;;
+				*) [ "$mport" -gt 0 ] && port="$mport" ;;
+			esac
+		fi
+	fi
+	echo "$port"
+}
+
 is_ipv4() {
 	echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
 }
@@ -369,50 +389,50 @@ gen_config_file() { #server1 type2 code3 local_port4 socks_port5 threads5
 	esac
 	case "$2" in
 	ss | ssr)
-		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 ${ss_protocol:-redir} >$config_file
+		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 ${ss_protocol:-redir} >$config_file || return 1
 		if [ "$3" == "3" ]; then
-			lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $tmp_port socks >$shunt_dns_config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $tmp_port socks >$shunt_dns_config_file || return 1
 		fi
 		;;
 	v2ray)
-		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 $5 >$config_file
+		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 $5 >$config_file || return 1
 		;;
 	trojan)
 		case "$3" in
 		1)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 nat $4 >$config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 nat $4 >$config_file || return 1
 			;;
 		2)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 client $4 >$config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 client $4 >$config_file || return 1
 			;;
 		3)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 nat $4 >$config_file
-			lua /usr/share/shadowsocksr/gen_config.lua $1 client $tmp_port >$shunt_dns_config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 nat $4 >$config_file || return 1
+			lua /usr/share/shadowsocksr/gen_config.lua $1 client $tmp_port >$shunt_dns_config_file || return 1
 			;;
 		4)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 client $4 >$config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 client $4 >$config_file || return 1
 			;;
 		esac
 		;;
 	naiveproxy)
 		case "$3" in
 		1)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 redir $4 >$config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 redir $4 >$config_file || return 1
 			;;
 		3)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 redir $4 >$config_file
-			lua /usr/share/shadowsocksr/gen_config.lua $1 socks $tmp_port >$shunt_dns_config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 redir $4 >$config_file || return 1
+			lua /usr/share/shadowsocksr/gen_config.lua $1 socks $tmp_port >$shunt_dns_config_file || return 1
 			;;
 		4)
-			lua /usr/share/shadowsocksr/gen_config.lua $1 socks $4 >$config_file
+			lua /usr/share/shadowsocksr/gen_config.lua $1 socks $4 >$config_file || return 1
 			;;
 		esac
 		;;
 	hysteria)
-		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 $5 >$config_file
+		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 $5 >$config_file || return 1
 		;;
 	tuic)
-		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 >$config_file
+		lua /usr/share/shadowsocksr/gen_config.lua $1 $mode $4 >$config_file || return 1
 		;;
 	socks5)
 		/usr/share/shadowsocksr/genred2config.sh $config_file $2 $mode $4 \
@@ -420,13 +440,23 @@ gen_config_file() { #server1 type2 code3 local_port4 socks_port5 threads5
 			"$(uci_get_by_name $1 server_port)" \
 			"$(uci_get_by_name $1 auth_enable 0)" \
 			"$(uci_get_by_name $1 username)" \
-			"$(uci_get_by_name $1 password)"
+			"$(uci_get_by_name $1 password)" || return 1
 		;;
 	tun)
-		/usr/share/shadowsocksr/genred2config.sh $config_file $2 $(uci_get_by_name $1 iface "br-lan") $4
+		/usr/share/shadowsocksr/genred2config.sh $config_file $2 $(uci_get_by_name $1 iface "br-lan") $4 || return 1
 		;;
 	esac
-	[ "$3" = "2" ] || sed -i 's/\\//g' $TMP_PATH/*-ssr-*.json
+	case "$2" in
+	socks5 | tun) ;;
+	*)
+		if [ -f "$config_file" ]; then
+			sed -i 's|\\/|/|g' "$config_file" || return 1
+		fi
+		if [ "$3" = "3" ] && [ -n "$shunt_dns_config_file" ] && [ -f "$shunt_dns_config_file" ]; then
+			sed -i 's|\\/|/|g' "$shunt_dns_config_file" || return 1
+		fi
+		;;
+	esac
 }
 
 remember_listener() {
@@ -814,7 +844,7 @@ Start_Run() {
 		if [ "$(uci_get_by_name $GLOBAL_SERVER auth_enable 0)" == "1" ]; then
 			local auth="-a $(uci_get_by_name $GLOBAL_SERVER username) -k $(uci_get_by_name $GLOBAL_SERVER password)"
 		fi
-		ln_start_bin $(first_type ipt2socks) ipt2socks $tcp_config_file -R -4 -j $threads -s $(uci_get_by_name $GLOBAL_SERVER server) -p $(uci_get_by_name $GLOBAL_SERVER server_port) -l $tcp_port $auth
+		ln_start_bin $(first_type ipt2socks) ipt2socks -R -4 -j $threads -s $(uci_get_by_name $GLOBAL_SERVER server) -p $(uci_get_by_name $GLOBAL_SERVER server_port) -l $tcp_port $auth
 		#gen_config_file $GLOBAL_SERVER $type 1 $tcp_port
 		#for i in $(seq 1 $threads); do
 		#	ln_start_bin $(first_type redsocks2) redsocks2 -c $tcp_config_file
@@ -1178,6 +1208,7 @@ prepare_dns_helpers() {
 activate_dns() {
 	local use_chinadns
 	[ ! -f "$DNS_INCLUDE" ] || return 0
+	dns_port=$(resolve_dns_port)
 	prepare_dns_helpers || return 1
 	if [ "$use_chinadns" = "1" ]; then
 		cat <<-EOF > "$TMP_DNSMASQ_PATH/chinadns_forward.conf"
@@ -1185,19 +1216,21 @@ activate_dns() {
 			no-resolv
 			server=127.0.0.1#$china_dns_port
 		EOF
+	else
+		rm -f "$TMP_DNSMASQ_PATH/chinadns_forward.conf"
 	fi
 	if /usr/share/shadowsocksr/gfw2ipset.sh &&
-		dnsmasq --test -C /dev/null --conf-dir="$TMP_DNSMASQ_PATH" >/dev/null 2>&1 &&
+		dnsmasq --test -C /dev/null --conf-dir="$TMP_DNSMASQ_PATH,*.conf" >/dev/null 2>&1 &&
 		{ [ ! -s "$DNS_LISTENERS" ] || ssr_listeners_ready "$DNS_LISTENERS"; } &&
 		local_dns_forwarders_ready &&
 		[ "$1" = "$(tcp_signature)" ] &&
-		printf 'conf-dir=%s\n' "$TMP_DNSMASQ_PATH" > "$DNS_INCLUDE"; then
-		if /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+		printf 'conf-dir=%s,*.conf\n' "$TMP_DNSMASQ_PATH" > "$DNS_INCLUDE"; then
+		if /etc/init.d/dnsmasq restart >/dev/null 2>&1 1000>&-; then
 			diag_log "DNS settings applied after TCP startup"
 			return 0
 		fi
 		rm -f "$DNS_INCLUDE"
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 ||
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 1000>&- ||
 			diag_log "ERROR: dnsmasq recovery failed after removing SSR settings"
 	fi
 	rm -f "$DNS_INCLUDE"
@@ -1235,7 +1268,7 @@ recover_dns_locked() {
 		return 0
 	fi
 	if rm -f "$DNS_INCLUDE"; then
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 ||
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 1000>&- ||
 			diag_log "ERROR: dnsmasq failed to restore its settings without SSR forwarding"
 	else
 		diag_log "ERROR: DNS recovery could not remove the SSR forwarding file"
@@ -1243,6 +1276,22 @@ recover_dns_locked() {
 	stop_listeners "$DNS_LISTENERS"
 	diag_log "ERROR: SSR DNS helpers could not recover; forwarding fallback requested"
 	return 1
+}
+
+cleanup_tcp_procs() {
+	if [ -z "$switch_server" ]; then
+		killall -q -9 kcptun-client
+	fi
+	$PS -w | grep -F "$TMP_PATH" | grep -v "grep" | awk '{print $1}' | xargs kill >/dev/null 2>&1
+	if $PS -w | grep -F "$TMP_PATH" | grep -v "grep" | grep -q .; then
+		sleep 1
+		$PS -w | grep -F "$TMP_PATH" | grep -v "grep" | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
+	fi
+	killall -q -9 v2ray-plugin obfs-local xray-plugin
+	rm -f "$TMP_PATH"/*-ssr-*.json
+	redir_tcp=0
+	kcp_enable_flag=0
+	local_enable=0
 }
 
 start_locked() {
@@ -1273,11 +1322,15 @@ start_locked() {
 			return 1
 		fi
 		signature=$(tcp_signature) || return 1
-		load_config && Start_Run || return 1
+		if ! load_config || ! Start_Run; then
+			cleanup_tcp_procs
+			return 1
+		fi
 		TCP_PORT=$(uci_get_by_name "$GLOBAL_SERVER" local_port)
 		while ! tcp_listening "$TCP_PORT"; do
 			if [ "$waited" -ge 5 ]; then
 				diag_log "main TCP listener unavailable; rules and DNS skipped"
+				cleanup_tcp_procs
 				return 1
 			fi
 			sleep 1
@@ -1285,13 +1338,20 @@ start_locked() {
 		done
 		if [ "$signature" != "$(tcp_signature)" ]; then
 			diag_log "TCP apply deferred: configuration changed while waiting for the listener"
+			cleanup_tcp_procs
 			return 1
 		fi
 		if ! start_rules tcp; then
 			diag_log "ERROR: TCP rules failed; DNS configuration skipped"
+			/usr/bin/ssr-rules -f >/dev/null 2>&1 || true
+			cleanup_tcp_procs
 			return 1
 		fi
-		printf '%s %s %s %s\n' "$signature" "$GLOBAL_SERVER" "$MAIN_IP" "$TCP_PORT" > "$TCP_STATE" || return 1
+		if ! printf '%s %s %s %s\n' "$signature" "$GLOBAL_SERVER" "$MAIN_IP" "$TCP_PORT" > "$TCP_STATE"; then
+			/usr/bin/ssr-rules -f >/dev/null 2>&1 || true
+			cleanup_tcp_procs
+			return 1
+		fi
 		rm -f "$BOOT_PENDING"
 		# Initial TCP setup owns its DNS dependency. The optional UDP
 		# transaction below never changes the running DNS configuration.
@@ -1301,17 +1361,60 @@ start_locked() {
 		start_switch
 	else
 		load_config
-		sed '/^$/d; /#/d; s|.*|address=/&/|' /etc/ssrplus/deny.list > "$TMP_DNSMASQ_PATH/denylist.conf"
-		if [ "$(uci_get_by_type global adblock 0)" = "1" ]; then
-			cp -f /etc/ssrplus/ad.conf "$TMP_DNSMASQ_PATH/"
-			if [ -f "$TMP_DNSMASQ_PATH/ad.conf" ]; then
-				for line in $(cat /etc/ssrplus/black.list /etc/ssrplus/white.list /etc/ssrplus/deny.list); do
-					sed -i "/$line/d" "$TMP_DNSMASQ_PATH/ad.conf"
-				done
-			fi
+		local deny_tmp="/tmp/dnsmasq-ssrplus-deny.conf.$$"
+		if [ -r /etc/ssrplus/deny.list ]; then
+			awk '{gsub(/\r$/, ""); sub(/#.*/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 != "" && $0 !~ /[[:space:]\/]/) printf "address=/%s/\n", $0}' /etc/ssrplus/deny.list > "$deny_tmp" &&
+				mv -f "$deny_tmp" "$TMP_DNSMASQ_PATH/denylist.conf"
+			rm -f "$deny_tmp"
+		else
+			: > "$TMP_DNSMASQ_PATH/denylist.conf"
 		fi
-		printf 'conf-dir=%s\n' "$TMP_DNSMASQ_PATH" > "$DNS_INCLUDE" &&
-			/etc/init.d/dnsmasq restart >/dev/null 2>&1 || rc=1
+		if [ "$(uci_get_by_type global adblock 0)" = "1" ] && [ -f /etc/ssrplus/ad.conf ]; then
+			local ad_excl="/tmp/dnsmasq-ssrplus-ad.excl.$$" ad_tmp="/tmp/dnsmasq-ssrplus-ad.conf.$$"
+			cat /etc/ssrplus/black.list /etc/ssrplus/white.list /etc/ssrplus/deny.list 2>/dev/null > "$ad_excl"
+			awk -v excl_file="$ad_excl" '
+				BEGIN {
+					has_excl = 0
+					while ((getline l < excl_file) > 0) {
+						gsub(/\r$/, "", l)
+						sub(/#.*/, "", l)
+						gsub(/^[[:space:]]+|[[:space:]]+$/, "", l)
+						sub(/^\.+/, "", l)
+						if (l != "") {
+							excl[tolower(l)] = 1
+							has_excl = 1
+						}
+					}
+					close(excl_file)
+				}
+				{
+					line = $0
+					gsub(/\r$/, "", line)
+					drop = 0
+					if (has_excl) {
+						n = split(line, parts, "/")
+						if (n >= 3 && parts[1] ~ /^(server|ipset|address)=$/) {
+							for (i = 2; i < n; i++) {
+								d = tolower(parts[i])
+								while (d != "") {
+									if (d in excl) { drop = 1; break }
+									dot = index(d, ".")
+									if (dot == 0) break
+									d = substr(d, dot + 1)
+								}
+								if (drop) break
+							}
+						}
+					}
+					if (!drop) print line
+				}
+			' /etc/ssrplus/ad.conf > "$ad_tmp" && mv -f "$ad_tmp" "$TMP_DNSMASQ_PATH/ad.conf"
+			rm -f "$ad_excl" "$ad_tmp"
+		else
+			rm -f "$TMP_DNSMASQ_PATH/ad.conf"
+		fi
+		printf 'conf-dir=%s,*.conf\n' "$TMP_DNSMASQ_PATH" > "$DNS_INCLUDE" &&
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1 1000>&- || rc=1
 	fi
 	start_server
 	start_monitor
@@ -1488,12 +1591,12 @@ stop_locked() {
 		iptables -w 10 -X SSR-SERVER-RULE 2>/dev/null
 	fi
 	if [ -z "$switch_server" ]; then
-		$PS -w | grep -v "grep" | grep ssr-switch | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1 &
+		$PS -w | grep -v "grep" | grep ssr-switch | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
 		rm -f /var/lock/ssr-switch.lock
 		killall -q -9 kcptun-client
 	fi
-	$PS -w | grep -v "grep" | grep ssr-monitor | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1 &
-	$PS -w | grep -v "grep" | grep "sleep 0000" | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1 &
+	$PS -w | grep -v "grep" | grep ssr-monitor | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
+	$PS -w | grep -v "grep" | grep "sleep 0000" | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1
 	( \
 		# Graceful kill first, so programs have the chance to stop its subprocesses
 		$PS -w | grep -v "grep" | grep "$TMP_PATH" | awk '{print $1}' | xargs kill >/dev/null 2>&1 ; \
@@ -1502,7 +1605,6 @@ stop_locked() {
 		$PS -w | grep -v "grep" | grep "$TMP_PATH" | awk '{print $1}' | xargs kill -9 >/dev/null 2>&1 ; \
 	)
 	killall -q -9 v2ray-plugin obfs-local xray-plugin
-	rm -f /var/lock/ssr-monitor.lock
 	if [ "$(uci -q get "dhcp.@dnsmasq[0]._unused_ssrp_changed")" = "1" ]; then
 		uci -q del "dhcp.@dnsmasq[0].noresolv"
 		uci -q del_list "dhcp.@dnsmasq[0].server"="127.0.0.1#$china_dns_port"
@@ -1511,9 +1613,11 @@ stop_locked() {
 		uci -q del "dhcp.@dnsmasq[0]._unused_ssrp_changed"
 		uci -q commit "dhcp"
 	fi
-	if [ -f "/tmp/dnsmasq.d/dnsmasq-ssrplus.conf" ]; then
-		rm -rf /tmp/dnsmasq.d/dnsmasq-ssrplus.conf $TMP_DNSMASQ_PATH $TMP_PATH/*-ssr-*.json $TMP_PATH/ssr-server*.json
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	local had_dns_include=0
+	[ -f "$DNS_INCLUDE" ] && had_dns_include=1
+	rm -rf "$DNS_INCLUDE" "$TMP_DNSMASQ_PATH" "$TMP_PATH"/*-ssr-*.json "$TMP_PATH"/ssr-server*.json
+	if [ "$had_dns_include" = "1" ]; then
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 1000>&-
 	fi
 	del_cron
 	return 0

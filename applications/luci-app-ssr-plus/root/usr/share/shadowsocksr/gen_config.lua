@@ -8,7 +8,10 @@ local proto = arg[2]
 local local_port = arg[3] or "0"
 local socks_port = arg[4] or "0"
 
-local server = ucursor:get_all("shadowsocksr", server_section)
+local server = server_section and ucursor:get_all("shadowsocksr", server_section)
+if not server then
+	os.exit(1)
+end
 local outbound_settings = nil
 
 function vmess_vless()
@@ -260,7 +263,6 @@ local trojan = {
 		reuse_session = true,
 		session_ticket = (server.tls_sessionTicket == "1") and true or false
 	},
-	udp_timeout = 60,
 	tcp = {
 		-- tcp
 		no_delay = true,

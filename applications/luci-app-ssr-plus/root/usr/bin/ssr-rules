@@ -142,9 +142,6 @@ flush_r() {
 ipset_r() {
 	[ -f "$IGNORE_LIST" ] && /usr/share/shadowsocksr/chinaipset.sh $IGNORE_LIST
 	$IPT -N SS_SPEC_WAN_AC || return 1
-	# Bypass proxy core outbound sockets marked with 0x4000 (prevents self-loop on CDN/multi-IP domains)
-	$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN || return 1
-	$IPT -I SS_SPEC_WAN_AC -p tcp ! --dport 53 -d $server -j RETURN
 	ipset -N gmlan hash:net 2>/dev/null
 	for ip in $LAN_GM_IP; do ipset -! add gmlan $ip; done
 	case "$RUNMODE" in
@@ -210,7 +207,12 @@ ipset_r() {
 	# Some UDP backends connect to their upstream using TCP (e.g. the
 	# SOCKS5 control connection). Keep their bypass out of shared ipsets.
 	ipset -! create ssr_udp_bypass hash:ip || return 1
-	$IPT -I SS_SPEC_WAN_AC -m set --match-set ssr_udp_bypass dst -j RETURN
+	$IPT -I SS_SPEC_WAN_AC -m set --match-set ssr_udp_bypass dst -j RETURN || return 1
+	# Bypass main server IP and proxy core outbound sockets marked with 0x4000.
+	# Inserted last so they remain at positions #1-#2 of SS_SPEC_WAN_AC above
+	# blacklist, fplan, netflix, and oversea (prevents self-loops on CDN/multi-IP domains).
+	$IPT -I SS_SPEC_WAN_AC -p tcp ! --dport 53 -d "$server" -j RETURN || return 1
+	$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN || return 1
 }
 
 fw_rule() {
@@ -231,17 +233,24 @@ fw_rule() {
 }
 
 ac_rule() {
+	local prerouting_dns_excl=""
+	# When dnsmasq transparent DNS hijack (dns_redirect=1) is enabled, let LAN
+	# TCP/53 pass through PREROUTING to dnsmasq's REDIRECT rule (-> MosDNS),
+	# while keeping router OUTPUT TCP/53 proxied for upstream resolvers.
+	if [ "$(uci -q get dhcp.@dnsmasq[0].dns_redirect 2>/dev/null)" = "1" ]; then
+		prerouting_dns_excl="! --dport 53"
+	fi
 	ipset -! -R <<-EOF || return 1
 		create ss_spec_lan_ac hash:net
 		$(for ip in ${LAN_AC_IP:1}; do echo "add ss_spec_lan_ac $ip"; done)
 	EOF
 	if [ -z "$Interface" ]; then
-		$IPT -I PREROUTING 1 -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
+		$IPT -I PREROUTING 1 -p tcp $prerouting_dns_excl $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
 	else
 		local device devices
 		devices=$(resolve_interfaces) || return 1
 		for device in $devices; do
-			$IPT -I PREROUTING 1 -i "$device" -p tcp $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
+			$IPT -I PREROUTING 1 -i "$device" -p tcp $prerouting_dns_excl $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
 		done
 	fi
 
@@ -379,7 +388,7 @@ udp_restore() {
 			echo '-X SS_SPEC_TPROXY'
 		fi
 		echo COMMIT
-	} | iptables-restore -w10 -n
+	} | iptables-restore --wait=10 -n
 }
 
 udp_remove() {
@@ -528,7 +537,7 @@ gen_include() {
 	' > "$TCP_RULES.tmp" || return 1
 	cat > "$FWI.tmp" <<-'EOF' || return 1
 		#!/bin/sh
-		exec /usr/bin/ssr-rules -R
+		/usr/bin/ssr-rules -R
 	EOF
 	chmod +x "$FWI.tmp" && mv -f "$TCP_RULES.tmp" "$TCP_RULES" && mv -f "$FWI.tmp" "$FWI"
 }
@@ -543,7 +552,7 @@ reload_rules() {
 				'$1 == "-A" && ($2 == "OUTPUT" || $2 == "PREROUTING") && index($0, tag) {sub(/^-A /, "-D "); print}'
 			cat "$TCP_RULES"
 			echo COMMIT
-		} | iptables-restore -w10 -n || return 1
+		} | iptables-restore --wait=10 -n || return 1
 		retry_tcp_invalidation || true
 	fi
 	[ -f "$UDP_RULES" ] || return 0

@@ -4,7 +4,10 @@
 [ "$ACTION" = "ifup" ] || exit 0
 
 case "$INTERFACE" in
-	wan|wan[0-9]|wan_[0-9]|wwan*)
+	*6|*v6)
+		exit 0
+		;;
+	wan*|wwan*|vwan*)
 		;;
 	*)
 		exit 0
