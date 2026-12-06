@@ -3,98 +3,164 @@
 # Copyright (C) 2025 asvow
 # SPDX-License-Identifier: GPL-3.0-only
 
-# Error handling function
+LOCK_FILE="/var/lock/tailscale.lock"
+mkdir -p /var/lock 2>/dev/null
+exec 9>"$LOCK_FILE"
+flock -xn 9 2>/dev/null || exit 0
+
 revert_exit() {
 	logger -p daemon.err -t tailscale_helper "$(date '+%Y/%m/%d %H:%M:%S') $1"
-	uci revert dhcp && uci revert network && uci revert firewall
-	/etc/init.d/tailscale stop
+	uci -q revert dhcp
+	uci -q revert network
+	uci -q revert firewall
 	exit 1
 }
+
+is_valid_dns_suffix() {
+	case "$1" in
+		''|.*|*.|*..*|*[!A-Za-z0-9.-]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_valid_ipv4_cidr() {
+	printf '%s\n' "$1" | awk '
+		/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ {
+			split($0, p, "/")
+			if (p[2] + 0 < 0 || p[2] + 0 > 32) exit 1
+			n = split(p[1], o, ".")
+			if (n != 4) exit 1
+			for (i = 1; i <= 4; i++) {
+				if (o[i] + 0 < 0 || o[i] + 0 > 255) exit 1
+			}
+			exit 0
+		}
+		{ exit 1 }
+	'
+}
+
+has_access() {
+	case " $ACCESS " in
+		*" $1 "*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+get_ts_ifaces() {
+	if command -v ip >/dev/null 2>&1; then
+		ip -o link show 2>/dev/null | awk -F': ' '$2 ~ /^tailscale[0-9]+/ { sub(/@.*/, "", $2); print $2 }'
+	else
+		ifconfig 2>/dev/null | awk '/^tailscale[0-9]+/ { print $1 }'
+	fi
+}
+
+# Wait for tailscaled socket before invoking tailscale up
+sock_wait=0
+while [ ! -S /var/run/tailscale/tailscaled.sock ]; do
+	sock_wait=$((sock_wait + 1))
+	if [ "$sock_wait" -ge 30 ]; then
+		revert_exit "Timed out waiting for /var/run/tailscale/tailscaled.sock."
+	fi
+	sleep 1
+done
 
 # Execute tailscale up command
 /usr/sbin/tailscale up --reset "$@" || revert_exit "tailscale up failed."
 
-# Use flock to acquire an exclusive lock
-LOCK_FILE="/var/lock/tailscale.lock"
-exec 9> "$LOCK_FILE"
-flock -xn 9 || { revert_exit "Failed to acquire lock on $LOCK_FILE"; }
-trap 'rm -f "$LOCK_FILE"; exit' INT TERM EXIT
-
-# Wait for Tailscale IPv4 address
+# Wait for Tailscale interface and at least one IPv4 or IPv6 address
 count=0
-while [ -z "$(ifconfig | grep 'tailscale' | awk '{print $1}')" ] || [ -z "$(tailscale ip -4)" ]; do
-	sleep 2
+ts_ifaces=""
+ts_ip4=""
+ts_ip6=""
+while :; do
+	ts_ifaces=$(get_ts_ifaces)
+	ts_ip4=$(/usr/sbin/tailscale ip -4 2>/dev/null | head -n 1)
+	ts_ip6=$(/usr/sbin/tailscale ip -6 2>/dev/null | head -n 1)
+	if [ -n "$ts_ifaces" ] && { [ -n "$ts_ip4" ] || [ -n "$ts_ip6" ]; }; then
+		break
+	fi
 	count=$((count + 1))
-	[ "${count}" -ge 5 ] && revert_exit "Failed to get Tailscale IPv4 address after 5 attempts."
+	[ "$count" -ge 15 ] && revert_exit "Failed to get Tailscale interface or IP address after 15 attempts."
+	sleep 2
 done
 
-# Configure Tailscale MagicDNS
+# Configure Tailscale MagicDNS (server=, NEVER address=)
 if [ "$ACCEPT_DNS" = "1" ]; then
-	MagicDNSSuffix=$(tailscale status --json | awk -F'"' '/"MagicDNSSuffix"/ {last=$(NF-1)} END {print last}')
-	target_address="/$MagicDNSSuffix/100.100.100.100"
-	index=$(uci show dhcp | grep 'dhcp.@dnsmasq\[[0-9]\+\]=dnsmasq' | grep -o '[0-9]\+')
-	for i in $index; do
-		if ! uci get dhcp.@dnsmasq[$i].address 2>/dev/null | grep -qxF "$target_address"; then
-			uci add_list "dhcp.@dnsmasq[$i].address=$target_address" || revert_exit "Failed to add DNS address."
-		fi
-	done
+	MagicDNSSuffix=$(/usr/sbin/tailscale status --json 2>/dev/null | awk -F'"' '/"MagicDNSSuffix"/ {last=$(NF-1)} END {print last}')
+	if is_valid_dns_suffix "$MagicDNSSuffix"; then
+		target_server="/$MagicDNSSuffix/100.100.100.100"
+		index=$(uci -q show dhcp | sed -n 's/^dhcp\.@dnsmasq\[\([0-9][0-9]*\)\]=dnsmasq$/\1/p')
+		for i in $index; do
+			if ! uci -q get "dhcp.@dnsmasq[$i].server" | tr ' ' '\n' | grep -qxF "$target_server"; then
+				uci add_list "dhcp.@dnsmasq[$i].server=$target_server" || revert_exit "Failed to add MagicDNS server."
+			fi
+		done
+		mkdir -p /var/run/tailscale 2>/dev/null
+		printf '%s\n' "$MagicDNSSuffix" > /var/run/tailscale/magicdns
+	fi
 fi
 
 # Configure network interface for Tailscale
-ts0=$(ifconfig | grep 'tailscale' | awk '{print $1}')
+iface_count=$(printf '%s\n' "$ts_ifaces" | awk 'NF { n++ } END { print n + 0 }')
 if [ -z "$(uci -q get network.tailscale)" ]; then
-	uci set network.tailscale='interface'
-	if [ "$ts0" = *$'\n'* ]; then
-		[ -n "$(uci batch <<-EOF 2>&1
+	uci set network.tailscale='interface' || revert_exit "Failed to create network.tailscale interface."
+	if [ "$iface_count" -gt 1 ]; then
+		uci -q batch <<-EOF || revert_exit "Failed to configure bridge network interface for Tailscale."
 			set network.ts_lan='device'
 			set network.ts_lan.type='bridge'
 			set network.ts_lan.name='ts-lan'
 			set network.tailscale.proto='none'
 			set network.tailscale.device='ts-lan'
 		EOF
-		)" ] && revert_exit "Failed to configure network interface for Tailscale."
-		for port in "${ts0}"; do
-			uci add_list network.ts_lan.ports=$port || revert_exit "Failed to add port $port."
+		for port in $ts_ifaces; do
+			uci add_list "network.ts_lan.ports=$port" || revert_exit "Failed to add port $port."
 		done
 	else
-		[ -n "$(uci batch <<-EOF 2>&1
-			set network.tailscale.proto='static'
-			set network.tailscale.ipaddr=$(tailscale ip -4)
-			add_list network.tailscale.ip6addr=$(tailscale ip -6)
-			set network.tailscale.netmask='255.0.0.0'
-			set network.tailscale.device=$ts0
-		EOF
-		)" ] && revert_exit "Failed to configure network interface for Tailscale."
+		ts0=$(printf '%s\n' "$ts_ifaces" | head -n 1)
+		uci set network.tailscale.proto='static' || revert_exit "Failed to set network.tailscale.proto."
+		uci set "network.tailscale.device=$ts0" || revert_exit "Failed to set network.tailscale.device."
+		if [ -n "$ts_ip4" ]; then
+			uci set "network.tailscale.ipaddr=$ts_ip4" || revert_exit "Failed to set network.tailscale.ipaddr."
+			uci set network.tailscale.netmask='255.192.0.0' || revert_exit "Failed to set network.tailscale.netmask."
+		fi
+		if [ -n "$ts_ip6" ]; then
+			uci add_list "network.tailscale.ip6addr=$ts_ip6" || revert_exit "Failed to set network.tailscale.ip6addr."
+		fi
 	fi
 fi
 
 # Configure exit node firewall rules
 if [ -n "$EXIT_NODE" ]; then
 	uci set firewall.@defaults[0].forward='REJECT' || revert_exit "Failed to set default forward policy to REJECT."
-	# Find the LAN to WAN forwarding rule index
-	index=$(uci show firewall | grep "firewall.@forwarding\[[0-9]\+\]\.src='lan'" -B 1 -A 1 | grep "firewall.@forwarding\[[0-9]\+\]\.dest='wan'" | grep -o '[0-9]\+')
-	[ -n "$index" ] && uci set firewall.@forwarding[$index].enabled='0' || revert_exit "Failed to disable forwarding rule."
+	index=$(uci -q show firewall | awk -F'[][]' '
+		/^firewall\.@forwarding\[[0-9]+\]\.src='\''lan'\''$/ { lan[$2] = 1 }
+		/^firewall\.@forwarding\[[0-9]+\]\.dest='\''wan'\''$/ { wan[$2] = 1 }
+		END { for (idx in lan) if (idx in wan) { print idx; exit } }
+	')
+	if [ -n "$index" ]; then
+		uci set "firewall.@forwarding[$index].enabled=0" || revert_exit "Failed to disable forwarding rule."
+	fi
 fi
 
 # Configure subnet routes for site to site
-if [ -n "$SUBNET_ROUTES" ]; then
+if [ -n "$SUBNET_ROUTES" ] && [ -n "$ts_ip4" ]; then
 	i=1
-	ts_ip=$(tailscale ip -4)
 	for route in $SUBNET_ROUTES; do
-		[ -n "$(uci batch <<-EOF 2>&1
-			set network.ts_subnet$i='route'
-			set network.ts_subnet$i.interface='tailscale'
-			set network.ts_subnet$i.target=$route
-			set network.ts_subnet$i.gateway=$ts_ip
-		EOF
-		)" ] && revert_exit "Failed to configure subnet routes for site to site."
-		let i++
+		if ! is_valid_ipv4_cidr "$route"; then
+			logger -p daemon.warn -t tailscale_helper "Skipping invalid subnet route CIDR: $route"
+			continue
+		fi
+		uci set "network.ts_subnet$i=route" || revert_exit "Failed to configure subnet route $route."
+		uci set "network.ts_subnet$i.interface=tailscale" || revert_exit "Failed to configure subnet route interface."
+		uci set "network.ts_subnet$i.target=$route" || revert_exit "Failed to configure subnet route target."
+		uci set "network.ts_subnet$i.gateway=$ts_ip4" || revert_exit "Failed to configure subnet route gateway."
+		i=$((i + 1))
 	done
 fi
 
 # Configure firewall zone and rules
 if [ -n "$ACCESS" ]; then
-	[ -n "$(uci batch <<-EOF 2>&1
+	uci -q batch <<-EOF || revert_exit "Failed to create firewall zone for Tailscale."
 		set firewall.tszone='zone'
 		set firewall.tszone.input='ACCEPT'
 		set firewall.tszone.output='ACCEPT'
@@ -104,44 +170,40 @@ if [ -n "$ACCESS" ]; then
 		set firewall.tszone.name='tailscale'
 		set firewall.tszone.network='tailscale'
 	EOF
-	)" ] && revert_exit "Failed to create firewall zone and forwarding rules for Tailscale."
 fi
 
 # Configure specific firewall forwarding rules between Tailscale, LAN, and WAN
-if [ "${ACCESS//ts_ac_lan/}" != "$ACCESS" ]; then
-	[ -n "$(uci batch <<-EOF 2>&1
-		set firewall.ts_ac_lan=forwarding
+if has_access ts_ac_lan; then
+	uci -q batch <<-EOF || revert_exit "Failed to configure ts_ac_lan firewall forwarding rules."
+		set firewall.ts_ac_lan='forwarding'
 		set firewall.ts_ac_lan.dest='lan'
 		set firewall.ts_ac_lan.src='tailscale'
 	EOF
-	)" ] && revert_exit "Failed to configure ts_ac_lan firewall forwarding rules."
 fi
-if [ "${ACCESS//ts_ac_wan/}" != "$ACCESS" ]; then
-	[ -n "$(uci batch <<-EOF 2>&1
-		set firewall.ts_ac_wan=forwarding
+if has_access ts_ac_wan; then
+	uci -q batch <<-EOF || revert_exit "Failed to configure ts_ac_wan firewall forwarding rules."
+		set firewall.ts_ac_wan='forwarding'
 		set firewall.ts_ac_wan.dest='wan'
 		set firewall.ts_ac_wan.src='tailscale'
 	EOF
-	)" ] && revert_exit "Failed to configure ts_ac_wan firewall forwarding rules."
 fi
-if [ "${ACCESS//lan_ac_ts/}" != "$ACCESS" ]; then
-	[ -n "$(uci batch <<-EOF 2>&1
-		set firewall.lan_ac_ts=forwarding
+if has_access lan_ac_ts; then
+	uci -q batch <<-EOF || revert_exit "Failed to configure lan_ac_ts firewall forwarding rules."
+		set firewall.lan_ac_ts='forwarding'
 		set firewall.lan_ac_ts.dest='tailscale'
 		set firewall.lan_ac_ts.src='lan'
 	EOF
-	)" ] && revert_exit "Failed to configure lan_ac_ts firewall forwarding rules."
 fi
-if [ "${ACCESS//wan_ac_ts/}" != "$ACCESS" ]; then
-	[ -n "$(uci batch <<-EOF 2>&1
-		set firewall.wan_ac_ts=forwarding
+if has_access wan_ac_ts; then
+	uci -q batch <<-EOF || revert_exit "Failed to configure wan_ac_ts firewall forwarding rules."
+		set firewall.wan_ac_ts='forwarding'
 		set firewall.wan_ac_ts.dest='tailscale'
 		set firewall.wan_ac_ts.src='wan'
 	EOF
-	)" ] && revert_exit "Failed to configure wan_ac_ts firewall forwarding rules."
 fi
 
-# Commit configuration changes and reload service
-[ -n "$(uci changes dhcp)" ] && uci commit dhcp && /etc/init.d/dnsmasq reload
-[ -n "$(uci changes network)" ] && uci commit network && /etc/init.d/network reload
-[ -n "$(uci changes firewall)" ] && uci commit firewall && /etc/init.d/firewall reload
+# Commit configuration changes and reload services (closing lock FD 9)
+[ -n "$(uci changes dhcp)" ] && uci commit dhcp && /etc/init.d/dnsmasq reload 9>&-
+[ -n "$(uci changes network)" ] && uci commit network && /etc/init.d/network reload 9>&-
+[ -n "$(uci changes firewall)" ] && uci commit firewall && /etc/init.d/firewall reload 9>&-
+exit 0

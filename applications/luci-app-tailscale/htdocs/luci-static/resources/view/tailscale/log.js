@@ -11,13 +11,21 @@ return view.extend({
 			L.resolveDefault(fs.stat('/usr/sbin/logread'), null)
 		]);
 		const logger = stat[0] ? stat[0].path : stat[1] ? stat[1].path : null;
+		if (!logger) {
+			return { value: _('Log reader utility not found.'), rows: 2 };
+		}
 
-		const logdata = await fs.exec_direct(logger, ['-e', 'tailscale']);
+		const logdata = (await fs.exec_direct(logger, ['-e', 'tailscale'])) || '';
+		const trimmed = logdata.trim();
+		if (!trimmed) {
+			return { value: _('Log is empty.'), rows: 2 };
+		}
+
 		const statusMappings = {
 			'daemon.err': { status: 'StdErr', startIndex: 9 },
 			'daemon.notice': { status: 'Info', startIndex: 10 }
 		};
-		const loglines = logdata.trim().split(/\n/).map(function(log) {
+		const loglines = trimmed.split(/\n/).map(function(log) {
 			const logParts = log.split(' ').filter(Boolean);
 			if (logParts.length >= 6) {
 				const formattedTime = `${logParts[1]} ${logParts[2]} - ${logParts[3]}`;
@@ -27,11 +35,10 @@ return view.extend({
 				const startIndex = mapping.startIndex;
 				const message = logParts.slice(startIndex).join(' ');
 				return `${formattedTime} [ ${newStatus} ] - ${message}`;
-			} else {
-				return 'Log is empty.';
 			}
+			return log;
 		}).filter(Boolean);
-		return { value: loglines.join('\n'), rows: loglines.length + 1 };
+		return { value: loglines.join('\n'), rows: Math.max(loglines.length + 1, 2) };
 	},
 
 	async pollLog() {
@@ -42,34 +49,36 @@ return view.extend({
 				element.value = log.value;
 				element.rows = log.rows;
 			} catch (err) {
-				ui.addNotification(null, E('p', {}, _('Unable to load log data: ' + err.message)));
+				ui.addNotification(null, E('p', {}, _('Unable to load log data: %s').format(err.message)));
 			}
 		}
 	},
 
 	load() {
-		poll.add(this.pollLog.bind(this));
 		return this.retrieveLog();
 	},
 
 	render(loglines) {
-		const scrollDownButton = E('button', { 
-				id: 'scrollDownButton',
-				class: 'cbi-button cbi-button-neutral'
-			}, _('Scroll to tail', 'scroll to bottom (the tail) of the log file')
-		);
+		const scrollDownButton = E('button', {
+			id: 'scrollDownButton',
+			class: 'cbi-button cbi-button-neutral'
+		}, _('Scroll to tail', 'scroll to bottom (the tail) of the log file'));
 		scrollDownButton.addEventListener('click', function() {
 			scrollUpButton.scrollIntoView();
 		});
 
-		const scrollUpButton = E('button', { 
-				id : 'scrollUpButton',
-				class: 'cbi-button cbi-button-neutral'
-			}, _('Scroll to head', 'scroll to top (the head) of the log file')
-		);
+		const scrollUpButton = E('button', {
+			id: 'scrollUpButton',
+			class: 'cbi-button cbi-button-neutral'
+		}, _('Scroll to head', 'scroll to top (the head) of the log file'));
 		scrollUpButton.addEventListener('click', function() {
 			scrollDownButton.scrollIntoView();
 		});
+
+		if (!this._pollFn) {
+			this._pollFn = this.pollLog.bind(this);
+			poll.add(this._pollFn);
+		}
 
 		return E([], [
 			E('div', { id: 'content_syslog' }, [
@@ -79,8 +88,8 @@ return view.extend({
 					style: 'font-size:12px',
 					readonly: 'readonly',
 					wrap: 'off',
-					rows: loglines.rows,
-				}, [ loglines.value ]),
+					rows: loglines.rows
+				}, [loglines.value]),
 				E('div', { style: 'padding-bottom: 20px' }, [scrollUpButton])
 			])
 		]);

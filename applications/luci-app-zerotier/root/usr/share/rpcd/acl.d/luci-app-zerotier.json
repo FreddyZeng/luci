@@ -3,7 +3,8 @@
 		"description": "Grant access to ZeroTier configuration",
 		"read": {
 			"file": {
-				"/sbin/ifconfig": [ "exec" ]
+				"/sbin/ifconfig": [ "exec" ],
+				"/sbin/ifconfig *": [ "exec" ]
 			},
 			"ubus": {
 				"service": [ "list" ]

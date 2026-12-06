@@ -1,6 +1,6 @@
 <%+cbi/valueheader%>
-<span class="socket-connected" hint="<%=self:cfgvalue(section)%>">wait</span>
-<span class="transport" hint="<%=self.transport%>"></span>
-<span class="wsPath" hint="<%=self.ws_path%>"></span>
-<span class="tls" hint="<%=self.tls%>"></span>
+<span class="socket-connected" hint="<%=pcdata(self:cfgvalue(section) or "")%>">wait</span>
+<span class="transport" hint="<%=pcdata(self.transport or "")%>"></span>
+<span class="wsPath" hint="<%=pcdata(self.ws_path or "")%>"></span>
+<span class="tls" hint="<%=pcdata(self.tls or "")%>"></span>
 <%+cbi/valuefooter%>

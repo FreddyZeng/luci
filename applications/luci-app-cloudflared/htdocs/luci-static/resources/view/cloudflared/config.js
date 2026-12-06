@@ -4,7 +4,9 @@
  */
 
 'use strict';
+'require dom';
 'require form';
+'require poll';
 'require rpc';
 'require view';
 
@@ -19,10 +21,22 @@ function getServiceStatus() {
 	return L.resolveDefault(callServiceList('cloudflared'), {}).then(function (res) {
 		var isRunning = false;
 		try {
-			isRunning = res['cloudflared']['instances']['cloudflared']['running'];
+			var instances = res && res['cloudflared'] && res['cloudflared']['instances'];
+			if (instances) {
+				isRunning = Object.values(instances).some(function (inst) {
+					return inst && inst.running;
+				});
+			}
 		} catch (ignored) {}
 		return isRunning;
 	});
+}
+
+function renderStatusNode(isRunning) {
+	return E('b', {}, [
+		E('span', { style: 'color:' + (isRunning ? 'green' : 'red') },
+			isRunning ? _('Running') : _('Not Running'))
+	]);
 }
 
 return view.extend({
@@ -41,19 +55,14 @@ return view.extend({
 			_('Create and manage your network on the <a %s>Cloudflare Zero Trust</a> dashboard.')
 				.format('href="https://one.dash.cloudflare.com" target="_blank"') + '<br />' +
 			_('See <a %s>documentation</a>.')
-				.format('href="https://openwrt.org/docs/guide-user/services/vpn/cloudfare_tunnel" target="_blank"')
+				.format('href="https://openwrt.org/docs/guide-user/services/vpn/cloudflare_tunnel" target="_blank"')
 		);
 
 		s = m.section(form.NamedSection, 'config', 'cloudflared');
 
 		o = s.option(form.DummyValue, '_status', _('Status'));
-		o.rawhtml = true;
-		o.cfgvalue = function(section_id) {
-			var span = '<b><span style="color:%s">%s</span></b>';
-			var renderHTML = isRunning ?
-				String.format(span, 'green', _('Running')) :
-				String.format(span, 'red', _('Not Running'));
-			return renderHTML;
+		o.renderWidget = function() {
+			return E('div', { id: 'cloudflared_status' }, [renderStatusNode(isRunning)]);
 		};
 
 		o = s.option(form.Flag, 'enabled', _('Enable'));
@@ -65,6 +74,10 @@ return view.extend({
 		o.optional = true;
 		o.rmempty = false;
 		o.monospace = true;
+		o.write = function(section_id, formvalue) {
+			var cleaned = (formvalue || '').replace(/\s+/g, '');
+			return form.TextValue.prototype.write.call(this, section_id, cleaned);
+		};
 
 		o = s.option(form.FileUpload, 'config', _('Config file path'),
 			_('See <a %s>documentation</a>.')
@@ -96,6 +109,18 @@ return view.extend({
 		o.value('info', _('Info'));
 		o.value('debug', _('Debug'));
 		o.default = 'info';
+
+		if (!this._pollFn) {
+			this._pollFn = function () {
+				return L.resolveDefault(getServiceStatus(), false).then(function (running) {
+					var statusEl = document.getElementById('cloudflared_status');
+					if (statusEl) {
+						dom.content(statusEl, renderStatusNode(running));
+					}
+				});
+			};
+			poll.add(this._pollFn);
+		}
 
 		return m.render();
 	}

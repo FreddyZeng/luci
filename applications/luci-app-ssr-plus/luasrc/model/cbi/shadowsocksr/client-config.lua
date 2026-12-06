@@ -822,15 +822,24 @@ o = s:option(DummyValue, "upload", translate("Upload"))
 o.template = "shadowsocksr/certupload"
 o:depends("certificate", 1)
 
-cert_dir = "/etc/ssl/private/"
+local cert_dir = "/etc/ssl/private/"
 local path
+local fd
+local safe_fname
 
 luci.http.setfilehandler(function(meta, chunk, eof)
 	if not fd then
 		if (not meta) or (not meta.name) or (not meta.file) then
 			return
 		end
-		fd = nixio.open(cert_dir .. meta.file, "w")
+		local fname = nixio.fs.basename(meta.file:gsub("\\", "/"))
+		if not fname or fname == "" or fname == "." or fname == ".." or not fname:match("^[%w._%-]+$") then
+			path = translate("Invalid upload file name.")
+			return
+		end
+		safe_fname = fname
+		nixio.fs.mkdirr(cert_dir)
+		fd = nixio.open(cert_dir .. safe_fname, "w")
 		if not fd then
 			path = translate("Create upload file error.")
 			return
@@ -842,7 +851,7 @@ luci.http.setfilehandler(function(meta, chunk, eof)
 	if eof and fd then
 		fd:close()
 		fd = nil
-		path = '/etc/ssl/private/' .. meta.file .. ''
+		path = cert_dir .. (safe_fname or "")
 	end
 end)
 if luci.http.formvalue("upload") then

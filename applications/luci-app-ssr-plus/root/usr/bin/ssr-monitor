@@ -17,16 +17,14 @@ switch_server=
 MONITOR_LOCK="/var/lock/ssr-monitor.lock"
 mkdir -p /var/lock 2>/dev/null
 exec 8>"$MONITOR_LOCK"
-flock -xn 8 2>/dev/null || exit 2
+lock_tries=0
+while ! flock -xn 8 2>/dev/null; do
+	lock_tries=$((lock_tries + 1))
+	[ "$lock_tries" -ge 5 ] && exit 2
+	sleep 1
+done
 
-i=0
 GLOBAL_SERVER=$(uci_get_by_type global global_server)
-server=$(uci_get_by_name $GLOBAL_SERVER server)
-kcp_port=$(uci_get_by_name $GLOBAL_SERVER kcp_port)
-server_port=$(uci_get_by_name $GLOBAL_SERVER server_port)
-password=$(uci_get_by_name $GLOBAL_SERVER kcp_password)
-kcp_param=$(uci_get_by_name $GLOBAL_SERVER kcp_param)
-[ "$password" != "" ] && password="--key "${password}
 
 main_tcp_alive() {
 	local active_server="$GLOBAL_SERVER" active_type icount
@@ -40,19 +38,34 @@ main_tcp_alive() {
 		[ -n "$TCP_PORT" ] && tcp_listening "$TCP_PORT"
 		return $?
 	fi
+	if [ "$active_type" = "tuic" ]; then
+		[ -n "$TCP_PORT" ] && tcp_listening "$TCP_PORT" || return 1
+		icount=$(busybox ps -w | grep -E '(tcp-only|local|local-udp)-ssr-retcp\.json' | grep -v grep | wc -l)
+		[ "$icount" -gt 0 ]
+		return $?
+	fi
 	icount=$(busybox ps -w | grep -E '(tcp-only|local|local-udp)-ssr-retcp\.json' | grep -v grep | wc -l)
 	[ "$icount" -gt 0 ]
 }
 
-while [ "1" == "1" ]; do #死循环
+restart_service() {
+	local reason="$1"
+	logger -t "$NAME" "$reason"
+	echolog "$reason"
+	if SSR_CALLER_MONITOR_PID=$$ /etc/init.d/shadowsocksr restart 8>&-; then
+		exit 0
+	fi
+	logger -t "$NAME" "ssrplus restart failed; monitor staying alive to retry"
+	echolog "ssrplus restart failed; monitor staying alive to retry"
+}
+
+while true; do
 	sleep 000030s 8>&-
 	#redir tcp
 	if [ "$redir_tcp_process" -gt 0 ]; then
 		if ! main_tcp_alive; then
-			logger -t "$NAME" "ssrplus redir tcp error.restart!"
-			echolog "ssrplus redir tcp error.restart!"
-			/etc/init.d/shadowsocksr restart 8>&-
-			exit 0
+			restart_service "ssrplus redir tcp error.restart!"
+			continue
 		fi
 	fi
 	# A later UDP-only reload can change the listener without restarting this
@@ -65,33 +78,25 @@ while [ "1" == "1" ]; do #死循环
 	#server
 	if [ "$server_process_count" -gt 0 ]; then
 		icount=$(busybox ps -w | grep ssr-server | grep -v grep | wc -l)
-		if [ "$icount" -lt "$server_process_count" ]; then #如果进程挂掉就重启它
-			logger -t "$NAME" "ssrplus server error.restart!"
-			echolog "ssrplus server error.restart!"
-			kill -9 $(busybox ps -w | grep ssr-server | grep -v grep | awk '{print $1}') >/dev/null 2>&1
-			/etc/init.d/shadowsocksr restart 8>&-
-			exit 0
+		if [ "$icount" -lt "$server_process_count" ]; then
+			restart_service "ssrplus server error.restart!"
+			continue
 		fi
 	fi
 	#kcptun
 	if [ "$kcp_process" -gt 0 ]; then
 		icount=$(busybox ps -w | grep kcptun-client | grep -v grep | wc -l)
-		if [ "$icount" -lt "$kcp_process" ]; then #如果进程挂掉就重启它
-			logger -t "$NAME" "ssrplus kcptun error.restart!"
-			echolog "ssrplus kcptun error.restart!"
-			killall -q -9 kcptun-client
-			(/usr/bin/kcptun-client -r $server:$kcp_port -l :$server_port $password $kcp_param 8>&- &)
+		if [ "$icount" -lt "$kcp_process" ]; then
+			restart_service "ssrplus kcptun error.restart!"
+			continue
 		fi
 	fi
 	#localsocks
 	if [ "$local_process" -gt 0 ]; then
 		icount=$(busybox ps -w | grep ssr-local | grep -v grep | wc -l)
-		if [ "$icount" -lt "$local_process" ]; then #如果进程挂掉就重启它
-			logger -t "$NAME" "global socks server error.restart!"
-			echolog "global socks server error.restart!"
-			kill -9 $(busybox ps -w | grep ssr-local | grep -v grep | awk '{print $1}') >/dev/null 2>&1
-			/etc/init.d/shadowsocksr restart 8>&-
-			exit 0
+		if [ "$icount" -lt "$local_process" ]; then
+			restart_service "global socks server error.restart!"
+			continue
 		fi
 	fi
 	# Observe here and let the init service recheck under the ownership lock.

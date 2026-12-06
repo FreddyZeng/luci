@@ -4,6 +4,7 @@
  */
 
 'use strict';
+'require dom';
 'require form';
 'require poll';
 'require rpc';
@@ -21,21 +22,23 @@ function getServiceStatus() {
 	return L.resolveDefault(callServiceList('zerotier'), {}).then(function (res) {
 		var isRunning = false;
 		try {
-			isRunning = res['zerotier']['instances']['instance1']['running'];
+			var instances = res && res['zerotier'] && res['zerotier']['instances'];
+			if (instances) {
+				isRunning = Object.values(instances).some(function (inst) {
+					return inst && inst.running;
+				});
+			}
 		} catch (e) { }
 		return isRunning;
 	});
 }
 
-function renderStatus(isRunning) {
-	var spanTemp = '<em><span style="color:%s"><strong>%s %s</strong></span></em>';
-	var renderHTML;
-	if (isRunning)
-		renderHTML = String.format(spanTemp, 'green', _('ZeroTier'), _('RUNNING'));
-	else
-		renderHTML = String.format(spanTemp, 'red', _('ZeroTier'), _('NOT RUNNING'));
-
-	return renderHTML;
+function renderStatusNode(isRunning) {
+	return E('em', {}, [
+		E('span', { style: 'color:' + (isRunning ? 'green' : 'red') }, [
+			E('strong', {}, String.format('%s %s', _('ZeroTier'), isRunning ? _('RUNNING') : _('NOT RUNNING')))
+		])
+	]);
 }
 
 return view.extend({
@@ -48,17 +51,10 @@ return view.extend({
 		s = m.section(form.TypedSection);
 		s.anonymous = true;
 		s.render = function () {
-			poll.add(function () {
-				return L.resolveDefault(getServiceStatus()).then(function (res) {
-					let view = document.getElementById('service_status');
-					view.innerHTML = renderStatus(res);
-				});
-			});
-
 			return E('div', { class: 'cbi-section', id: 'status_bar' }, [
-					E('p', { id: 'service_status' }, _('Collecting data…'))
+				E('p', { id: 'service_status' }, _('Collecting data…'))
 			]);
-		}
+		};
 
 		s = m.section(form.NamedSection, 'global', 'zerotier', _('Global configuration'));
 
@@ -91,8 +87,8 @@ return view.extend({
 		o.inputtitle = _('Open website');
 		o.inputstyle = 'apply';
 		o.onclick = function () {
-			window.open("https://my.zerotier.com/network", '_blank');
-		}
+			window.open('https://my.zerotier.com/network', '_blank');
+		};
 
 		s = m.section(form.GridSection, 'network', _('Network configuration'));
 		s.addremove = true;
@@ -105,6 +101,13 @@ return view.extend({
 		o.editable = true;
 
 		o = s.option(form.Value, 'id', _('Network ID'));
+		o.datatype = 'and(hexstring,rangelength(16,16))';
+		o.validate = function(section_id, value) {
+			if (!/^[0-9a-fA-F]{16}$/.test((value || '').trim())) {
+				return _('Expecting a 16-character hexadecimal network ID.');
+			}
+			return true;
+		};
 		o.rmempty = false;
 		o.width = '20%';
 		o.editable = true;
@@ -137,6 +140,18 @@ return view.extend({
 		o = s.option(form.Flag, 'fw_allow_masq', _('Masquerading'),
 			_('Enable network address and port translation (NAT) for outbound traffic for this network.'));
 		o.editable = true;
+
+		if (!this._pollFn) {
+			this._pollFn = function () {
+				return L.resolveDefault(getServiceStatus(), false).then(function (res) {
+					var statusView = document.getElementById('service_status');
+					if (statusView) {
+						dom.content(statusView, renderStatusNode(res));
+					}
+				});
+			};
+			poll.add(this._pollFn);
+		}
 
 		return m.render();
 	}

@@ -1,3 +1,3 @@
 <%+cbi/valueheader%>
-<span class="pingtime" hint="<%=self:cfgvalue(section)%>">-- ms</span>
+<span class="pingtime" hint="<%=pcdata(self:cfgvalue(section) or "")%>">-- ms</span>
 <%+cbi/valuefooter%>

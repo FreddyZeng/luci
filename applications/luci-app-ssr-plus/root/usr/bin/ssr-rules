@@ -22,6 +22,20 @@ iptables() {
 	command iptables -w 10 "$@"
 }
 
+is_ipv4_addr() {
+	printf '%s\n' "$1" | awk '
+		/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+			n = split($0, o, ".")
+			if (n != 4) exit 1
+			for (i = 1; i <= 4; i++) {
+				if (o[i] + 0 < 0 || o[i] + 0 > 255) exit 1
+			}
+			exit 0
+		}
+		{ exit 1 }
+	'
+}
+
 diag_log() {
 	local up
 	up=$(awk '{print $1}' /proc/uptime 2>/dev/null || echo "0")
@@ -121,7 +135,8 @@ flush_r() {
 		local DAT=$(iptables-save -t $1)
 		eval $(echo "$DAT" | grep "$TAG" | sed -e 's/^-A/$ipt -D/' -e 's/$/;/')
 		for chain in $(echo "$DAT" | awk '/^:SS_SPEC/{print $1}'); do
-			$ipt -F ${chain:1} 2>/dev/null && $ipt -X ${chain:1}
+			chain="${chain#:}"
+			$ipt -F "$chain" 2>/dev/null && $ipt -X "$chain"
 		done
 	}
 	flush_iptables nat
@@ -181,7 +196,7 @@ ipset_r() {
 	ipset -N blacklist hash:net 2>/dev/null
 	$IPT -I SS_SPEC_WAN_AC -m set --match-set blacklist dst -j SS_SPEC_WAN_FW
 	$IPT -I SS_SPEC_WAN_AC -m set --match-set whitelist dst -j RETURN
-	if [ $(ipset list music -name -quiet | grep music) ]; then
+	if ipset list music -name -quiet 2>/dev/null | grep -qx music; then
 		$IPT -I SS_SPEC_WAN_AC -m set --match-set music dst -j RETURN 2>/dev/null
 	fi
 	for ip in $WAN_BP_IP; do ipset -! add whitelist $ip; done
@@ -196,10 +211,14 @@ ipset_r() {
 			;;
 		*)
 			$IPT -I SS_SPEC_WAN_AC -p tcp -m set --match-set netflix dst -j REDIRECT --to-ports $SHUNT_PORT
-			if [ "$SHUNT_PROXY" == "1" ]; then
-				$IPT -I SS_SPEC_WAN_AC -p tcp -d $SHUNT_IP -j REDIRECT --to-ports $local_port
-			else
-				ipset -! add whitelist $SHUNT_IP
+			if is_ipv4_addr "$SHUNT_IP"; then
+				if [ "$SHUNT_PROXY" = "1" ]; then
+					$IPT -I SS_SPEC_WAN_AC -p tcp -d "$SHUNT_IP" -j REDIRECT --to-ports "$local_port"
+				else
+					ipset -! add whitelist "$SHUNT_IP"
+				fi
+			elif [ -n "$SHUNT_IP" ]; then
+				diag_log "WARN: skipping invalid SHUNT_IP '$SHUNT_IP' in SS_SPEC_WAN_AC"
 			fi
 			;;
 		esac
@@ -211,8 +230,14 @@ ipset_r() {
 	# Bypass main server IP and proxy core outbound sockets marked with 0x4000.
 	# Inserted last so they remain at positions #1-#2 of SS_SPEC_WAN_AC above
 	# blacklist, fplan, netflix, and oversea (prevents self-loops on CDN/multi-IP domains).
+	# When netflix_proxy=1 chains shunt proxy -> main proxy, allow 0x4000 packets
+	# targeting $SHUNT_IP to reach the $SHUNT_IP REDIRECT rule instead of returning early.
 	$IPT -I SS_SPEC_WAN_AC -p tcp ! --dport 53 -d "$server" -j RETURN || return 1
-	$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN || return 1
+	if [ "$SHUNT_PORT" != "0" ] && [ "$SHUNT_PORT" != "1" ] && [ "$SHUNT_PROXY" = "1" ] && is_ipv4_addr "$SHUNT_IP" && [ "$SHUNT_IP" != "$server" ]; then
+		$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 ! -d "$SHUNT_IP" -j RETURN || return 1
+	else
+		$IPT -I SS_SPEC_WAN_AC -m mark --mark 0x4000/0x4000 -j RETURN || return 1
+	fi
 }
 
 fw_rule() {
@@ -242,7 +267,7 @@ ac_rule() {
 	fi
 	ipset -! -R <<-EOF || return 1
 		create ss_spec_lan_ac hash:net
-		$(for ip in ${LAN_AC_IP:1}; do echo "add ss_spec_lan_ac $ip"; done)
+		$(for ip in ${LAN_AC_IP#?}; do echo "add ss_spec_lan_ac $ip"; done)
 	EOF
 	if [ -z "$Interface" ]; then
 		$IPT -I PREROUTING 1 -p tcp $prerouting_dns_excl $EXT_ARGS $MATCH_SET -m comment --comment "$TAG" -j SS_SPEC_WAN_AC || return 1
@@ -290,11 +315,14 @@ udp_rules() {
 	udp_rule -A SS_SPEC_TPROXY -p udp -d 192.168.0.0/16 -j RETURN
 	udp_rule -A SS_SPEC_TPROXY -p udp -d 224.0.0.0/4 -j RETURN
 	udp_rule -A SS_SPEC_TPROXY -p udp -d 240.0.0.0/4 -j RETURN
-	udp_rule -A SS_SPEC_TPROXY -p udp ! --dport 53 -d $SERVER -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp ! --dport 53 -d "$SERVER" -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -m set --match-set ssr_udp_bypass dst -j RETURN
+	udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set whitelist dst -j RETURN
 	udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set bplan src -j RETURN
 	udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set fplan src -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 	case "$RUNMODE" in
 	router)
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set blacklist dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set ss_spec_wan_ac dst -j RETURN
 		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
 		udp_rule -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
@@ -303,6 +331,7 @@ udp_rules() {
 		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set ! --match-set ss_spec_wan_ac dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		;;
 	gfw)
+		udp_rule -A SS_SPEC_TPROXY -p udp $PROXY_PORTS -m set --match-set blacklist dst -j TPROXY --on-port "$LOCAL_PORT" --tproxy-mark 0x8000/0x8000
 		udp_rule -A SS_SPEC_TPROXY -p udp -m set --match-set china dst -j RETURN
 		udp_rule -A SS_SPEC_TPROXY -p udp --dport 80 -j DROP
 		udp_rule -A SS_SPEC_TPROXY -p udp --dport 443 -j DROP
@@ -332,7 +361,7 @@ udp_route_ready() {
 }
 
 udp_rule_ready() {
-	ip -4 rule show 2>/dev/null | grep -Eq '^[0-9]+:[[:space:]]+from all fwmark 0x8000/0x8000 lookup 100([[:space:]]|$)'
+	ip -4 rule show 2>/dev/null | grep -Eq '^100:[[:space:]]+from all fwmark 0x8000/0x8000 lookup 100([[:space:]]|$)'
 }
 
 udp_routing_setup() {
@@ -344,9 +373,9 @@ udp_routing_setup() {
 		fi
 	fi
 	if ! udp_rule_ready; then
-		ip -4 rule add fwmark 0x8000/0x8000 table 100 || return 1
+		ip -4 rule add pref 100 fwmark 0x8000/0x8000 table 100 || return 1
 		if ! : > "$RULE_STATE/udp.rule-owned"; then
-			ip -4 rule del fwmark 0x8000/0x8000 table 100
+			ip -4 rule del pref 100 fwmark 0x8000/0x8000 table 100
 			return 1
 		fi
 	fi
@@ -354,7 +383,7 @@ udp_routing_setup() {
 
 udp_routing_remove() {
 	if [ -f "$RULE_STATE/udp.rule-owned" ]; then
-		if ! udp_rule_ready || ip -4 rule del fwmark 0x8000/0x8000 table 100; then
+		if ! udp_rule_ready || ip -4 rule del pref 100 fwmark 0x8000/0x8000 table 100; then
 			rm -f "$RULE_STATE/udp.rule-owned"
 		else
 			return 1
@@ -382,6 +411,7 @@ udp_restore() {
 		echo ':SS_SPEC_TPROXY - [0:0]'
 		printf '%s\n' "$current" | awk -v tag="$TAG" \
 			'$1 == "-A" && $2 == "PREROUTING" && index($0, tag) && $NF == "SS_SPEC_TPROXY" {sub(/^-A /, "-D "); print}'
+		echo '-F SS_SPEC_TPROXY'
 		if [ -n "$rules" ]; then
 			cat "$rules"
 		else
@@ -472,12 +502,24 @@ udp_listener_ready() {
 tp_rule() {
 	[ -n "$TPROXY" ] || return 0
 	local pending="$UDP_RULES.tmp"
-	local DEVICES
+	local DEVICES extra_ip
 	DEVICES=$(resolve_interfaces) || return 1
 	[ -n "$SERVER" ] && udp_listener_ready || {
 		diag_log "UDP apply rejected: no owned listening socket"
 		return 1
 	}
+	ipset -! create whitelist hash:net || return 1
+	ipset -! create blacklist hash:net || return 1
+	ipset -! create ssr_udp_bypass hash:ip || return 1
+	if [ -s "$RULE_STATE/extra_server_ips.txt" ]; then
+		while read -r extra_ip; do
+			case "$extra_ip" in
+				[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+					ipset -! add ssr_udp_bypass "$extra_ip" 2>/dev/null || true
+					;;
+			esac
+		done < "$RULE_STATE/extra_server_ips.txt"
+	fi
 	udp_rules > "$pending" || return 1
 	if { [ "$server" = "$SERVER" ] || ipset -! add ssr_udp_bypass "$SERVER"; } &&
 		udp_routing_setup && udp_listener_ready && udp_restore "$pending"; then
@@ -524,16 +566,39 @@ gen_spec_iplist() {
 	EOF
 }
 
+tcp_listener_ready() {
+	local sig srv ip port pid
+	[ -s "$RULE_STATE/tcp.applied" ] || return 1
+	read -r sig srv ip port < "$RULE_STATE/tcp.applied" || return 1
+	case "$port" in ''|*[!0-9]*) return 1 ;; esac
+	for pid in $(ssr_listening_pids tcp "$port"); do
+		if tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Fq "$RULE_STATE/"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
 gen_include() {
 	[ -n "$FWI" ] || return 0
 	local current
 	current=$(iptables-save -t nat) || return 1
 	printf '%s\n' "$current" | awk -v tag="$TAG" '
-		/^:SS_SPEC_/ || /^-A SS_SPEC_/ {print}
-		$1 == "-A" && ($2 == "OUTPUT" || $2 == "PREROUTING") && index($0, tag) {
-			sub(/^-A [^ ]+/, "-I " $2 " 1"); hooks[++n] = $0
+		/^:SS_SPEC_/ {
+			chain = substr($1, 2)
+			print ":" chain " - [0:0]"
+			flushes[++nf] = "-F " chain
+			next
 		}
-		END {for (i = n; i > 0; i--) print hooks[i]}
+		/^-A SS_SPEC_/ { rules[++nr] = $0; next }
+		$1 == "-A" && ($2 == "OUTPUT" || $2 == "PREROUTING") && index($0, tag) {
+			sub(/^-A [^ ]+/, "-I " $2 " 1"); hooks[++nh] = $0
+		}
+		END {
+			for (i = 1; i <= nf; i++) print flushes[i]
+			for (i = 1; i <= nr; i++) print rules[i]
+			for (i = nh; i > 0; i--) print hooks[i]
+		}
 	' > "$TCP_RULES.tmp" || return 1
 	cat > "$FWI.tmp" <<-'EOF' || return 1
 		#!/bin/sh
@@ -545,12 +610,19 @@ gen_include() {
 reload_rules() {
 	local current
 	if [ -s "$TCP_RULES" ]; then
+		if ! tcp_listener_ready; then
+			diag_log "firewall reload skipped TCP rules: no live SSR TCP listener"
+			flush_r
+			udp_remove || true
+			return 1
+		fi
 		current=$(iptables-save -t nat) || return 1
 		{
 			echo '*nat'
+			grep '^:SS_SPEC_' "$TCP_RULES"
 			printf '%s\n' "$current" | awk -v tag="$TAG" \
 				'$1 == "-A" && ($2 == "OUTPUT" || $2 == "PREROUTING") && index($0, tag) {sub(/^-A /, "-D "); print}'
-			cat "$TCP_RULES"
+			grep -v '^:SS_SPEC_' "$TCP_RULES"
 			echo COMMIT
 		} | iptables-restore --wait=10 -n || return 1
 		retry_tcp_invalidation || true

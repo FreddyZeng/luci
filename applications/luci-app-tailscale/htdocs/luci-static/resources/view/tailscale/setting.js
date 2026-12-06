@@ -4,6 +4,7 @@
  */
 
 'use strict';
+'require dom';
 'require form';
 'require fs';
 'require network';
@@ -19,21 +20,31 @@ const callServiceList = rpc.declare({
 	expect: { '': {} }
 });
 
+let loginInFlight = false;
+
 async function getInterfaceSubnets(interfaces = ['lan', 'wan']) {
-	const networks = await network.getNetworks();
-	return [...new Set(
-		networks
-			.filter(ifc => interfaces.includes(ifc.getName()))
-			.flatMap(ifc => ifc.getIPAddrs())
-			.filter(addr => addr.includes('/'))
-			.map(addr => {
-				const [ip, cidr] = addr.split('/');
-				const ipParts = ip.split('.').map(Number);
-				const mask = ~((1 << (32 - parseInt(cidr))) - 1);
-				const subnetParts = ipParts.map((part, i) => (part & (mask >> (24 - i * 8))) & 255);
-				return `${subnetParts.join('.')}/${cidr}`;
-			})
-	)];
+	try {
+		const networks = await network.getNetworks();
+		return [...new Set(
+			networks
+				.filter(ifc => interfaces.includes(ifc.getName()))
+				.flatMap(ifc => ifc.getIPAddrs())
+				.filter(addr => addr.includes('/'))
+				.map(addr => {
+					const [ip, cidr] = addr.split('/');
+					const ipParts = ip.split('.').map(Number);
+					const mask = ~((1 << (32 - parseInt(cidr, 10))) - 1);
+					const subnetParts = ipParts.map((part, i) => (part & (mask >> (24 - i * 8))) & 255);
+					return `${subnetParts.join('.')}/${cidr}`;
+				})
+		)];
+	} catch (e) {
+		return [];
+	}
+}
+
+function isSafeHttpUrl(url) {
+	return typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url);
 }
 
 async function getStatus() {
@@ -45,54 +56,115 @@ async function getStatus() {
 		onlineExitNodes: [],
 		subnetRoutes: []
 	};
-	const res = await callServiceList('tailscale');
+
+	let res;
 	try {
-		status.isRunning = res['tailscale']['instances']['instance1']['running'];
+		res = await callServiceList('tailscale');
+		const instances = res && res.tailscale && res.tailscale.instances;
+		status.isRunning = !!(instances && Object.values(instances).some(inst => inst && inst.running));
 	} catch (e) {
 		return status;
 	}
-	const tailscaleRes = await fs.exec("/usr/sbin/tailscale", ["status", "--json"]);
-	const tailscaleStatus = JSON.parse(tailscaleRes.stdout.replace(/("\w+"):\s*(\d+)/g, '$1:"$2"'));
-	if (!tailscaleStatus.AuthURL && tailscaleStatus.BackendState === "NeedsLogin") {
-		fs.exec("/usr/sbin/tailscale", ["login"]);
+
+	if (!status.isRunning) {
+		return status;
 	}
+
+	let tailscaleStatus;
+	try {
+		const tailscaleRes = await fs.exec('/usr/sbin/tailscale', ['status', '--json']);
+		if (tailscaleRes.code !== 0 || !tailscaleRes.stdout) {
+			return status;
+		}
+		tailscaleStatus = JSON.parse(tailscaleRes.stdout);
+	} catch (e) {
+		return status;
+	}
+
 	status.backendState = tailscaleStatus.BackendState;
-	status.authURL = tailscaleStatus.AuthURL;
-	status.displayName = (status.backendState === "Running") ? tailscaleStatus.User[tailscaleStatus.Self.UserID].DisplayName : undefined;
+	status.authURL = isSafeHttpUrl(tailscaleStatus.AuthURL) ? tailscaleStatus.AuthURL : undefined;
+
+	if (status.backendState === 'Running') {
+		const userId = tailscaleStatus.Self ? tailscaleStatus.Self.UserID : undefined;
+		const userMap = tailscaleStatus.User || {};
+		const userInfo = (userId !== undefined && userId !== null)
+			? (userMap[userId] || userMap[String(userId)])
+			: undefined;
+		status.displayName = (userInfo && userInfo.DisplayName)
+			? userInfo.DisplayName
+			: (tailscaleStatus.Self && tailscaleStatus.Self.HostName) || _('Connected');
+	}
+
 	if (tailscaleStatus.Peer) {
 		status.onlineExitNodes = Object.values(tailscaleStatus.Peer)
-			.flatMap(peer => (peer.ExitNodeOption && peer.Online) ? [peer.HostName] : []);
+			.flatMap(peer => (peer && peer.ExitNodeOption && peer.Online) ? [peer.HostName] : []);
 		status.subnetRoutes = Object.values(tailscaleStatus.Peer)
-			.flatMap(peer => peer.PrimaryRoutes || []);
+			.flatMap(peer => (peer && peer.PrimaryRoutes) || []);
 	}
 	return status;
 }
 
-function renderStatus(isRunning) {
-	const spanTemp = '<em><span style="color:%s"><strong>%s %s</strong></span></em>';
-	let renderHTML;
-	if (isRunning) {
-		renderHTML = String.format(spanTemp, 'green', _('Tailscale'), _('RUNNING'));
-	} else {
-		renderHTML = String.format(spanTemp, 'red', _('Tailscale'), _('NOT RUNNING'));
-	}
-
-	return renderHTML;
+function renderStatusNode(isRunning) {
+	return E('em', {}, [
+		E('span', { style: 'color:' + (isRunning ? 'green' : 'red') }, [
+			E('strong', {}, `${_('Tailscale')} ${isRunning ? _('RUNNING') : _('NOT RUNNING')}`)
+		])
+	]);
 }
 
-function renderLogin(loginStatus, authURL, displayName) {
-	const spanTemp = '<span style="color:%s">%s</span>';
-	let renderHTML;
-	if (loginStatus === "NeedsLogin") {
-		renderHTML = String.format('<a href="%s" target="_blank">%s</a>', authURL, _('Need to log in'));
-	} else if (loginStatus === "Running") {
-		renderHTML = String.format('<a href="%s" target="_blank">%s</a>', 'https://login.tailscale.com/admin/machines', displayName);
-		renderHTML += String.format('<br><a style="color:green" id="logout_button">%s</a>', _('Log out and Unbind'));
-	} else {
-		renderHTML = String.format(spanTemp, 'orange', _('NOT RUNNING'));
+function renderLoginNodes(loginStatus, authURL, displayName) {
+	if (loginStatus === 'NeedsLogin') {
+		if (isSafeHttpUrl(authURL)) {
+			return [
+				E('a', { href: authURL, target: '_blank', rel: 'noopener noreferrer' }, _('Need to log in'))
+			];
+		}
+		const loginBtn = E('button', {
+			type: 'button',
+			class: 'btn cbi-button cbi-button-action',
+			disabled: loginInFlight ? 'disabled' : null,
+			click: function() {
+				if (loginInFlight) {
+					return;
+				}
+				loginInFlight = true;
+				loginBtn.disabled = true;
+				fs.exec('/usr/sbin/tailscale', ['login']).catch(function() {
+					// Ignore login exec errors; UI reflects current backendState via poll
+				}).finally(function() {
+					loginInFlight = false;
+				});
+			}
+		}, loginInFlight ? _('Requesting login URL ...') : _('Need to log in'));
+		return [loginBtn];
 	}
 
-	return renderHTML;
+	if (loginStatus === 'Running') {
+		const logoutLink = E('a', {
+			style: 'color:green;cursor:pointer',
+			id: 'logout_button',
+			click: function() {
+				if (confirm(_('Are you sure you want to log out and unbind the current device?'))) {
+					fs.exec('/usr/sbin/tailscale', ['logout']).catch(function() {
+						// Ignore transient logout errors; poll updates login state
+					});
+				}
+			}
+		}, _('Log out and Unbind'));
+		return [
+			E('a', {
+				href: 'https://login.tailscale.com/admin/machines',
+				target: '_blank',
+				rel: 'noopener noreferrer'
+			}, displayName || _('Connected')),
+			E('br'),
+			logoutLink
+		];
+	}
+
+	return [
+		E('span', { style: 'color:orange' }, _('NOT RUNNING'))
+	];
 }
 
 return view.extend({
@@ -115,29 +187,13 @@ return view.extend({
 
 		s = m.section(form.TypedSection);
 		s.anonymous = true;
-		s.render = function () {
-			poll.add(async function() {
-				const res = await getStatus();
-				const service_view = document.getElementById("service_status");
-				const login_view = document.getElementById("login_status_div");
-				service_view.innerHTML = renderStatus(res.isRunning);
-				login_view.innerHTML = renderLogin(res.backendState, res.authURL, res.displayName);
-				const logoutButton = document.getElementById('logout_button');
-				if (logoutButton) {
-					logoutButton.onclick = function() {
-						if (confirm(_('Are you sure you want to log out and unbind the current device?'))) {
-							fs.exec("/usr/sbin/tailscale", ["logout"]);
-						}
-					}
-				}
-			});
-
+		s.render = function() {
 			return E('div', { class: 'cbi-section', id: 'status_bar' }, [
-				E('p', { id: 'service_status' }, _('Collecting data ...'))
+				E('p', { id: 'service_status' }, [renderStatusNode(statusData.isRunning)])
 			]);
-		}
+		};
 
-		s = m.section(form.NamedSection, 'settings', 'config');
+		s = m.section(form.NamedSection, 'settings', 'tailscale');
 		s.tab('basic', _('Basic Settings'));
 
 		o = s.taboption('basic', form.Flag, 'enabled', _('Enable'));
@@ -146,8 +202,12 @@ return view.extend({
 
 		o = s.taboption('basic', form.DummyValue, 'login_status', _('Login Status'));
 		o.depends('enabled', '1');
-		o.renderWidget = function(section_id, option_id) {
-			return E('div', { 'id': 'login_status_div' }, _('Collecting data ...'));
+		o.renderWidget = function() {
+			return E('div', { id: 'login_status_div' }, renderLoginNodes(
+				statusData.backendState,
+				statusData.authURL,
+				statusData.displayName
+			));
 		};
 
 		o = s.taboption('basic', form.Value, 'port', _('Port'), _('Set the Tailscale port number.'));
@@ -160,9 +220,9 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.taboption('basic', form.ListValue, 'fw_mode', _('Firewall Mode'));
-		o.value('nftables', 'nftables');
 		o.value('iptables', 'iptables');
-		o.default = 'nftables';
+		o.value('nftables', 'nftables');
+		o.default = 'iptables';
 		o.rmempty = false;
 
 		o = s.taboption('basic', form.Flag, 'log_stdout', _('StdOut Log'), _('Logging program activities.'));
@@ -237,7 +297,7 @@ return view.extend({
 		o.value('ts_ac_wan', _('Tailscale access WAN'));
 		o.value('lan_ac_ts', _('LAN access Tailscale'));
 		o.value('wan_ac_ts', _('WAN access Tailscale'));
-		o.default = "ts_ac_lan ts_ac_wan lan_ac_ts";
+		o.default = 'ts_ac_lan ts_ac_wan lan_ac_ts';
 		o.rmempty = true;
 
 		s.tab('extra', _('Extra Settings'));
@@ -245,23 +305,43 @@ return view.extend({
 		o = s.taboption('extra', form.DynamicList, 'flags', _('Additional Flags'),
 			String.format(
 				_('List of extra flags. Format: --flags=value, e.g. <code>--exit-node=10.0.0.1</code>. <br> %s for enabling settings upon the initiation of Tailscale.'),
-				'<a href="https://tailscale.com/kb/1241/tailscale-up" target="_blank">' + _('Available flags') + '</a>'
+				'<a href="https://tailscale.com/kb/1241/tailscale-up" target="_blank" rel="noopener noreferrer">' + _('Available flags') + '</a>'
 			)
 		);
 		o.default = '';
 		o.rmempty = true;
 
-		s = m.section(form.NamedSection, 'settings', 'config');
+		s = m.section(form.NamedSection, 'settings', 'tailscale');
 		s.title = _('Custom Server Settings');
-		s.description = String.format(_('Use %s to deploy a private server.'), '<a href="https://github.com/juanfont/headscale" target="_blank">headscale</a>');
+		s.description = String.format(_('Use %s to deploy a private server.'), '<a href="https://github.com/juanfont/headscale" target="_blank" rel="noopener noreferrer">headscale</a>');
 
 		o = s.option(form.Value, 'login_server', _('Server Address'));
 		o.default = '';
 		o.rmempty = true;
 
-		o = s.option(form.Value, 'authKey', _('Auth Key'));
+		o = s.option(form.Value, 'authkey', _('Auth Key'));
+		o.password = true;
 		o.default = '';
 		o.rmempty = true;
+
+		if (!this._pollFn) {
+			this._pollFn = async function() {
+				try {
+					const res = await getStatus();
+					const serviceView = document.getElementById('service_status');
+					const loginView = document.getElementById('login_status_div');
+					if (serviceView) {
+						dom.content(serviceView, renderStatusNode(res.isRunning));
+					}
+					if (loginView) {
+						dom.content(loginView, renderLoginNodes(res.backendState, res.authURL, res.displayName));
+					}
+				} catch (e) {
+					// Ignore transient poll errors
+				}
+			};
+			poll.add(this._pollFn);
+		}
 
 		return m.render();
 	}

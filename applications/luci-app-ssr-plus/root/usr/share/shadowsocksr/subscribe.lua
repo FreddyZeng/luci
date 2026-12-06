@@ -110,9 +110,61 @@ local function trim(text)
 end
 -- md5
 local function md5(content)
-	local stdout = luci.sys.exec('echo \"' .. urlEncode(content) .. '\" | md5sum | cut -d \" \" -f1')
+	local stdout = luci.sys.exec('echo ' .. luci.util.shellquote(urlEncode(content)) .. ' | md5sum | cut -d " " -f1')
 	-- assert(nixio.errno() == 0)
 	return trim(stdout)
+end
+
+local function is_valid_ipv6(addr)
+	if type(addr) ~= "string" then
+		return false
+	end
+	local bare = addr:match("^%[(.+)%]$") or addr
+	if #bare < 2 or #bare > 45 then
+		return false
+	end
+	if not bare:match(":.*:") or bare:find(":::", 1, true) then
+		return false
+	end
+	return bare:match("^[0-9a-fA-F:%.]+$") ~= nil
+end
+
+local function is_valid_server(server)
+	if type(server) ~= "string" or #server == 0 or #server > 253 then
+		return false
+	end
+	if is_valid_ipv6(server) then
+		return true
+	end
+	if server:match("^%-") or server:match("%-$") or server:match("%.%.") then
+		return false
+	end
+	return server:match("^[0-9a-zA-Z%-_%.]+$") ~= nil
+end
+
+local function is_valid_port(port)
+	if type(port) ~= "string" and type(port) ~= "number" then
+		return false
+	end
+	local s = trim(tostring(port))
+	if not s:match("^%d+$") then
+		return false
+	end
+	local n = tonumber(s)
+	return n ~= nil and n >= 1 and n <= 65535
+end
+
+local function is_valid_wspath(path)
+	if path == nil or path == "" then
+		return true
+	end
+	if type(path) ~= "string" or #path > 256 then
+		return false
+	end
+	if path:match("[%c%s\"'`\\$;&|<>]") then
+		return false
+	end
+	return true
 end
 -- base64
 local function base64Decode(text)
@@ -416,7 +468,15 @@ local function processData(szType, content)
 end
 -- wget
 local function wget(url)
-	local stdout = luci.sys.exec('wget -q --user-agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/44.0.2403.157 Safari/537.36" --no-check-certificate -O- "' .. url .. '"')
+	if type(url) ~= "string" then
+		return ""
+	end
+	url = trim(url)
+	if not url:match("^https?://") or url:match("[%c%s]") then
+		log("跳过无效订阅地址: " .. tostring(url))
+		return ""
+	end
+	local stdout = luci.sys.exec('wget -q --user-agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/44.0.2403.157 Safari/537.36" -O- ' .. luci.util.shellquote(url))
 	return trim(stdout)
 end
 
@@ -524,9 +584,18 @@ local execute = function()
 						end
 						-- log(result)
 						if result then
+							if type(result.server) == "string" then
+								result.server = trim(result.server)
+							end
+							if result.server_port ~= nil then
+								result.server_port = trim(tostring(result.server_port))
+							end
+							if type(result.ws_path) == "string" then
+								result.ws_path = trim(result.ws_path)
+							end
 							-- 中文做地址的 也没有人拿中文域名搞，就算中文域也有Puny Code SB 机场
-							if not result.server or not result.server_port or result.alias == "NULL" or check_filer(result) or result.server:match("[^0-9a-zA-Z%-_%.%s]") or cache[groupHash][result.hashkey] then
-								log('丢弃无效节点: ' .. result.type .. ' 节点, ' .. result.alias)
+							if not is_valid_server(result.server) or not is_valid_port(result.server_port) or not is_valid_wspath(result.ws_path) or result.alias == "NULL" or check_filer(result) or cache[groupHash][result.hashkey] then
+								log('丢弃无效节点: ' .. result.type .. ' 节点, ' .. tostring(result.alias))
 							else
 								-- log('成功解析: ' .. result.type ..' 节点, ' .. result.alias)
 								result.grouphashkey = groupHash
@@ -594,15 +663,13 @@ local execute = function()
 			local firstServer = ucic:get_first(name, uciType)
 			if firstServer then
 				if not ucic:get(name, globalServer) then
-					luci.sys.call("/etc/init.d/" .. name .. " stop > /dev/null 2>&1 &")
-					ucic:commit(name)
-					ucic:set(name, ucic:get_first(name, 'global'), 'global_server', ucic:get_first(name, uciType))
+					ucic:set(name, ucic:get_first(name, 'global'), 'global_server', firstServer)
 					ucic:commit(name)
 					log('当前主服务器节点已被删除，正在自动更换为第一个节点。')
-					luci.sys.call("/etc/init.d/" .. name .. " start > /dev/null 2>&1 &")
+					luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 &")
 				else
 					log('维持当前主服务器节点。')
-					luci.sys.call("/etc/init.d/" .. name .. " restart > /dev/null 2>&1 &")
+					luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 &")
 				end
 			else
 				log('没有服务器节点了，停止服务')

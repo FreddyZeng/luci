@@ -8,14 +8,14 @@
 			},
 			"file": {
 				"/etc/cloudflared/*": [ "read" ],
-				"/var/log/cloudflared.log": [ "read" ]
+				"/var/log/cloudflared.log": [ "read" ],
+				"/usr/bin/cloudflared tunnel list -o json": [ "exec" ]
 			}
 		},
 		"write": {
 			"uci": [ "cloudflared" ],
 			"file": {
-				"/etc/cloudflared/*": [ "write" ],
-				"/usr/bin/cloudflared *": [ "exec" ]
+				"/etc/cloudflared/*": [ "write" ]
 			}
 		}
 	}
