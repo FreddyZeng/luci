@@ -5,18 +5,32 @@
 'require firewall';
 'require fs';
 
+
+/**
+ * Get users found in `/etc/passwd`.
+ * @returns {string[]}
+ */
 function getUsers() {
     return fs.lines('/etc/passwd').then(function(lines) {
         return lines.map(function(line) { return line.split(/:/)[0] });
     });
 }
 
+/**
+ * Get users found in `/etc/group`.
+ * @returns {string[]}
+ */
 function getGroups() {
     return fs.lines('/etc/group').then(function(lines) {
         return lines.map(function(line) { return line.split(/:/)[0] });
     });
 }
 
+/**
+ * Get bridge devices or Layer 3 devices of a network object.
+ * @param {object} network
+ * @returns {string[]}
+ */
 function getDevices(network) {
 	if (network.isBridge()) {
 		var devices = network.getDevices();
@@ -29,7 +43,7 @@ function getDevices(network) {
 var CBIZoneSelect = form.ListValue.extend({
 	__name__: 'CBI.ZoneSelect',
 
-	load: function(section_id) {
+	load(section_id) {
 		return Promise.all([ firewall.getZones(), network.getNetworks() ]).then(L.bind(function(zn) {
 			this.zones = zn[0];
 			this.networks = zn[1];
@@ -38,28 +52,35 @@ var CBIZoneSelect = form.ListValue.extend({
 		}, this));
 	},
 
-	filter: function(section_id, value) {
+	filter(section_id, value) {
 		return true;
 	},
 
-	lookupZone: function(name) {
+	lookupZone(name) {
 		return this.zones.filter(function(zone) { return zone.getName() == name })[0];
 	},
 
-	lookupNetwork: function(name) {
+	lookupNetwork(name) {
 		return this.networks.filter(function(network) { return network.getName() == name })[0];
 	},
 
-	renderWidget: function(section_id, option_index, cfgvalue) {
-		var values = L.toArray((cfgvalue != null) ? cfgvalue : this.default),
-		    isOutputOnly = false,
-		    choices = {};
+	renderWidget(section_id, option_index, cfgvalue) {
+		const values = L.toArray((cfgvalue != null) ? cfgvalue : this.default);
+		let isOutputOnly = false;
+		const choices = {};
+		let datatype_str = 'ucifw4zonename';
+		if (!L.hasSystemFeature('firewall4'))
+			datatype_str = `and(${datatype_str},maxlength(11))`;
+		if (this.allowany && this.nocreate)
+			datatype_str = `or(${datatype_str},"*")`;
+		if (this.multiple)
+			datatype_str = `list(${datatype_str})`;
 
 		if (this.option == 'dest') {
-			for (var i = 0; i < this.section.children.length; i++) {
-				var opt = this.section.children[i];
+			for (let c of this.section.children) {
+				const opt = c;
 				if (opt.option == 'src') {
-					var val = opt.cfgvalue(section_id) || opt.default;
+					const val = opt.cfgvalue(section_id) || opt.default;
 					isOutputOnly = (val == null || val == '');
 					break;
 				}
@@ -95,31 +116,30 @@ var CBIZoneSelect = form.ListValue.extend({
 			]);
 		}
 
-		for (var i = 0; i < this.zones.length; i++) {
-			var zone = this.zones[i],
-			    name = zone.getName(),
-			    networks = zone.getNetworks(),
-			    ifaces = [];
+		for (let zone of this.zones) {
+			const name = zone.getName();
+			const networks = zone.getNetworks();
+			const ifaces = [];
 
 			if (!this.filter(section_id, name))
 				continue;
 
-			for (var j = 0; j < networks.length; j++) {
-				var network = this.lookupNetwork(networks[j]);
+			for (let n of networks) {
+				const network = this.lookupNetwork(n);
 
 				if (!network)
 					continue;
 
-				var span = E('span', {
+				const span = E('span', {
 					'class': 'ifacebadge' + (network.isUp() ? ' ifacebadge-active' : '')
 				}, network.getName() + ': ');
 
-				var devices = getDevices(network);
+				const devices = getDevices(network);
 
-				for (var k = 0; k < devices.length; k++) {
+				for (let d of devices) {
 					span.appendChild(E('img', {
-						'title': devices[k].getI18n(),
-						'src': L.resource('icons/%s%s.svg'.format(devices[k].getType(), devices[k].isUp() ? '' : '_disabled'))
+						'title': d.getI18n(),
+						'src': L.resource('icons/%s%s.svg'.format(d.getType(), d.isUp() ? '' : '_disabled'))
 					}));
 				}
 
@@ -138,7 +158,7 @@ var CBIZoneSelect = form.ListValue.extend({
 			}, [ E('strong', name) ].concat(ifaces));
 		}
 
-		var widget = new ui.Dropdown(values, choices, {
+		const widget = new ui.Dropdown(values, choices, {
 			id: this.cbid(section_id),
 			sort: true,
 			multiple: this.multiple,
@@ -148,9 +168,7 @@ var CBIZoneSelect = form.ListValue.extend({
 			display_items: this.display_size || this.size || 3,
 			dropdown_items: this.dropdown_size || this.size || 5,
 			validate: L.bind(this.validate, this, section_id),
-			datatype: L.hasSystemFeature('firewall4')
-				? ( this.multiple ? 'list(or(uciname,"*"))' : 'or(uciname,"*")' )
-				: this.multiple ? 'list(or(and(uciname,maxlength(11)),"*"))' : 'or(and(uciname,maxlength(11)),"*")',
+			datatype: datatype_str,
 			create: !this.nocreate,
 			create_markup: '' +
 				'<li data-value="{{value}}">' +
@@ -160,19 +178,19 @@ var CBIZoneSelect = form.ListValue.extend({
 				'</li>'
 		});
 
-		var elem = widget.render();
+		const elem = widget.render();
 
 		if (this.option == 'src') {
 			elem.addEventListener('cbi-dropdown-change', L.bind(function(ev) {
-				var opt = this.map.lookupOption('dest', section_id),
-				    val = ev.detail.instance.getValue();
+				const opt = this.map.lookupOption('dest', section_id);
+				const val = ev.detail.instance.getValue();
 
 				if (opt == null)
 					return;
 
-				var cbid = opt[0].cbid(section_id),
-				    label = document.querySelector('label[for="widget.%s"]'.format(cbid)),
-				    node = document.getElementById(cbid);
+				const cbid = opt[0].cbid(section_id);
+				const label = document.querySelector('label[for="widget.%s"]'.format(cbid));
+				const node = document.getElementById(cbid);
 
 				L.dom.content(label, val == '' ? _('Output zone') : _('Destination zone'));
 
@@ -180,8 +198,8 @@ var CBIZoneSelect = form.ListValue.extend({
 					if (L.dom.callClassMethod(node, 'getValue') == '')
 						L.dom.callClassMethod(node, 'setValue', '*');
 
-					var emptyval = node.querySelector('[data-value=""]'),
-					    anyval = node.querySelector('[data-value="*"]');
+					const emptyval = node.querySelector('[data-value=""]');
+					const anyval = node.querySelector('[data-value="*"]');
 
 					L.dom.content(anyval.querySelector('span'), E('strong', _('Any zone')));
 
@@ -189,10 +207,10 @@ var CBIZoneSelect = form.ListValue.extend({
 						emptyval.parentNode.removeChild(emptyval);
 				}
 				else {
-					const anyval = node.querySelector('[data-value="*"]') || '';
-					const emptyval = node.querySelector('[data-value=""]') || '';
+					const anyval = node.querySelector('[data-value="*"]');
+					let emptyval = node.querySelector('[data-value=""]');
 
-					if (emptyval == null && anyval) {
+					if (!emptyval && anyval) {
 						emptyval = anyval.cloneNode(true);
 						emptyval.removeAttribute('display');
 						emptyval.removeAttribute('selected');
@@ -215,7 +233,7 @@ var CBIZoneSelect = form.ListValue.extend({
 			}, this));
 		}
 		else if (isOutputOnly) {
-			var emptyval = elem.querySelector('[data-value=""]');
+			const emptyval = elem.querySelector('[data-value=""]');
 			emptyval.parentNode.removeChild(emptyval);
 		}
 
@@ -226,7 +244,7 @@ var CBIZoneSelect = form.ListValue.extend({
 var CBIZoneForwards = form.DummyValue.extend({
 	__name__: 'CBI.ZoneForwards',
 
-	load: function(section_id) {
+	load(section_id) {
 		return Promise.all([
 			firewall.getDefaults(),
 			firewall.getZones(),
@@ -242,29 +260,29 @@ var CBIZoneForwards = form.DummyValue.extend({
 		}, this));
 	},
 
-	renderZone: function(zone) {
-		var name = zone.getName(),
-		    networks = zone.getNetworks(),
-		    devices = zone.getDevices(),
-		    subnets = zone.getSubnets(),
-		    ifaces = [];
+	renderZone(zone) {
+		const name = zone.getName();
+		const networks = zone.getNetworks();
+		const devices = zone.getDevices();
+		const subnets = zone.getSubnets();
+		const ifaces = [];
 
-		for (var j = 0; j < networks.length; j++) {
-			var network = this.networks.filter(function(net) { return net.getName() == networks[j] })[0];
+		for (let n of networks) {
+			const network = this.networks.filter(function(net) { return net.getName() == n })[0];
 
 			if (!network)
 				continue;
 
-			var span = E('span', {
+			const span = E('span', {
 				'class': 'ifacebadge' + (network.isUp() ? ' ifacebadge-active' : '')
 			}, network.getName() + ': ');
 
-			var subdevs = getDevices(network);
+			const subdevs = getDevices(network);
 
-			for (var k = 0; k < subdevs.length && subdevs[k]; k++) {
+			for (let s of subdevs) {
 				span.appendChild(E('img', {
-					'title': subdevs[k].getI18n(),
-					'src': L.resource('icons/%s%s.svg'.format(subdevs[k].getType(), subdevs[k].isUp() ? '' : '_disabled'))
+					'title': s.getI18n(),
+					'src': L.resource('icons/%s%s.svg'.format(s.getType(), s.isUp() ? '' : '_disabled'))
 				}));
 			}
 
@@ -274,18 +292,18 @@ var CBIZoneForwards = form.DummyValue.extend({
 			ifaces.push(span);
 		}
 
-		for (var i = 0; i < devices.length; i++) {
-			var device = this.devices.filter(function(dev) { return dev.getName() == devices[i] })[0],
-			    title = device ? device.getI18n() : _('Absent Interface'),
-			    type = device ? device.getType() : 'ethernet',
-			    up = device ? device.isUp() : false;
+		for (let d of devices) {
+			const device = this.devices.filter(function(dev) { return dev.getName() == d })[0];
+			const title = device ? device.getI18n() : _('Absent Interface');
+			const type = device ? device.getType() : 'ethernet';
+			const up = device ? device.isUp() : false;
 
 			ifaces.push(E('span', { 'class': 'ifacebadge' }, [
 				E('img', {
 					'title': title,
 					'src': L.resource('icons/%s%s.svg'.format(type, up ? '' : '_disabled'))
 				}),
-				device ? device.getName() : devices[i]
+				device ? device.getName() : d
 			]));
 		}
 
@@ -304,18 +322,18 @@ var CBIZoneForwards = form.DummyValue.extend({
 		]);
 	},
 
-	renderWidget: function(section_id, option_index, cfgvalue) {
-		var value = (cfgvalue != null) ? cfgvalue : this.default,
-		    zone = this.zones.filter(function(z) { return z.getName() == value })[0];
+	renderWidget(section_id, option_index, cfgvalue) {
+		const value = (cfgvalue != null) ? cfgvalue : this.default;
+		const zone = this.zones.filter(function(z) { return z.getName() == value })[0];
 
 		if (!zone)
 			return E([]);
 
-		var forwards = zone.getForwardingsBy('src'),
-		    dzones = [];
+		const forwards = zone.getForwardingsBy('src');
+		const dzones = [];
 
 		for (var i = 0; i < forwards.length; i++) {
-			var dzone = forwards[i].getDestinationZone();
+			const dzone = forwards[i].getDestinationZone();
 
 			if (!dzone)
 				continue;
@@ -338,10 +356,117 @@ var CBIZoneForwards = form.DummyValue.extend({
 	},
 });
 
+const CBIIPSelect = form.ListValue.extend({
+	__name__: 'CBI.IPSelect',
+
+	load(section_id) {
+		return network.getDevices().then(L.bind(function(devices) {
+			this.devices = devices;
+			return this.super('load', section_id);
+		}, this));
+	},
+
+	filter(section_id, value) {
+		return true;
+	},
+
+	renderIfaceBadge(device, ip) {
+		return E('div', {}, [
+			ip,
+			' ',
+			E('span', { 'class': 'ifacebadge', }, [ device.getName(),
+				E('img', {
+					'title': device.getI18n(),
+					'src': L.resource('icons/%s%s.svg'.format(device.getType(), device.isUp() ? '' : '_disabled'))
+				})
+			]),
+		]);
+	},
+
+	renderWidget(section_id, option_index, cfgvalue) {
+		let values = L.toArray((cfgvalue != null) ? cfgvalue : this.default);
+		const choices = {};
+		const checked = {};
+
+		for (const val of values)
+			checked[val] = true;
+
+		values = [];
+
+		if (!this.multiple && (this.rmempty || this.optional))
+			choices[''] = E('em', _('unspecified'));
+
+
+		for (const device of (this.devices || [])) {
+			const name = device.getName();
+
+			if (name == this.exclude || !this.filter(section_id, name))
+				continue;
+
+			if (name == 'loopback' && !this.loopback)
+				continue;
+
+			if (this.novirtual && device.isVirtual())
+				continue;
+
+			for (const ip of [...device.getIPAddrs(), ...device.getIP6Addrs()]) {
+				const iponly = ip.split('/')?.[0]
+				if (checked[iponly])
+					values.push(iponly);
+				choices[iponly] = this.renderIfaceBadge(device, iponly);
+			}
+		}
+
+		const widget = new ui.Dropdown(this.multiple ? values : values[0], choices, {
+			id: this.cbid(section_id),
+			sort: true,
+			multiple: this.multiple,
+			optional: this.optional || this.rmempty,
+			disabled: (this.readonly != null) ? this.readonly : this.map.readonly,
+			select_placeholder: E('em', _('unspecified')),
+			display_items: this.display_size || this.size || 2,
+			dropdown_items: this.dropdown_size || this.size || 5,
+			datatype: this.multiple ? 'list(ipaddr)' : 'ipaddr',
+			validate: L.bind(this.validate, this, section_id),
+			create: false,
+		});
+
+		return widget.render();
+	},
+
+	textvalue(section_id) {
+		const cfgvalue = this.cfgvalue(section_id);
+		const values = L.toArray((cfgvalue != null) ? cfgvalue : this.default);
+		const rv = E([]);
+
+		for (const device of (this.devices || [])) {
+			for (const ip of [...device.getIPAddrs(), ...device.getIP6Addrs()]) {
+				const iponly = ip.split('/')[0];
+				if (values.indexOf(iponly) === -1)
+					continue;
+
+				if (rv.childNodes.length)
+					rv.appendChild(document.createTextNode(' '));
+
+				rv.appendChild(this.renderIfaceBadge(device, iponly));
+			}
+		}
+
+		if (!rv.firstChild)
+			rv.appendChild(E('em', _('unspecified')));
+
+		return rv;
+	},
+});
+
+
+/* Style of badges for networks that don't exist (yet) */
+const unknownBadgeStyle = 'background:repeating-linear-gradient(45deg,rgba(204,204,204,0.5),rgba(204,204,204,0.5) 5px,rgba(255,255,255,0.5) 5px,rgba(255,255,255,0.5) 10px)';
+
 var CBINetworkSelect = form.ListValue.extend({
 	__name__: 'CBI.NetworkSelect',
 
-	load: function(section_id) {
+	load(section_id) {
 		return network.getNetworks().then(L.bind(function(networks) {
 			this.networks = networks;
 
@@ -349,18 +474,18 @@ var CBINetworkSelect = form.ListValue.extend({
 		}, this));
 	},
 
-	filter: function(section_id, value) {
+	filter(section_id, value) {
 		return true;
 	},
 
-	renderIfaceBadge: function(network) {
-		var span = E('span', { 'class': 'ifacebadge' }, network.getName() + ': '),
-		    devices = getDevices(network);
+	renderIfaceBadge(network) {
+		const span = E('span', { 'class': 'ifacebadge' }, network.getName() + ': ');
+		const devices = getDevices(network);
 
-		for (var j = 0; j < devices.length && devices[j]; j++) {
+		for (let d of devices) {
 			span.appendChild(E('img', {
-				'title': devices[j].getI18n(),
-				'src': L.resource('icons/%s%s.svg'.format(devices[j].getType(), devices[j].isUp() ? '' : '_disabled'))
+				'title': d.getI18n(),
+				'src': L.resource('icons/%s%s.svg'.format(d.getType(), d.isUp() ? '' : '_disabled'))
 			}));
 		}
 
@@ -372,10 +497,17 @@ var CBINetworkSelect = form.ListValue.extend({
 		return span;
 	},
 
-	renderWidget: function(section_id, option_index, cfgvalue) {
-		var values = L.toArray((cfgvalue != null) ? cfgvalue : this.default),
-		    choices = {},
-		    checked = {};
+	/* Render the badge of a configured or typed network that doesn't exist */
+	renderUnknownBadge(name) {
+		return E('span', { 'class': 'ifacebadge', 'style': unknownBadgeStyle }, [
+			name + ': ', E('em', '(%s)'.format(this.createlabel || _('create')))
+		]);
+	},
+
+	renderWidget(section_id, option_index, cfgvalue) {
+		let values = L.toArray((cfgvalue != null) ? cfgvalue : this.default);
+		const choices = {};
+		const checked = {};
 
 		for (var i = 0; i < values.length; i++)
 			checked[values[i]] = true;
@@ -383,11 +515,10 @@ var CBINetworkSelect = form.ListValue.extend({
 		values = [];
 
 		if (!this.multiple && (this.rmempty || this.optional))
-			choices[''] = E('em', _('unspecified'));
+			choices[''] = E('em', this.emptylabel || _('unspecified'));
 
-		for (var i = 0; i < this.networks.length; i++) {
-			var network = this.networks[i],
-			    name = network.getName();
+		for (let network of this.networks) {
+			const name = network.getName();
 
 			if (name == this.exclude || !this.filter(section_id, name))
 				continue;
@@ -404,13 +535,25 @@ var CBINetworkSelect = form.ListValue.extend({
 			choices[name] = this.renderIfaceBadge(network);
 		}
 
-		var widget = new ui.Dropdown(this.multiple ? values : values[0], choices, {
+		if (this.keepunknown) {
+			for (const name in checked) {
+				if (name && !choices.hasOwnProperty(name)) {
+					const network = this.networks.find(n => n.getName() == name);
+
+					values.push(name);
+					choices[name] = network ? this.renderIfaceBadge(network)
+						: this.renderUnknownBadge(name);
+				}
+			}
+		}
+
+		const widget = new ui.Dropdown(this.multiple ? values : values[0], choices, {
 			id: this.cbid(section_id),
 			sort: true,
 			multiple: this.multiple,
 			optional: this.optional || this.rmempty,
 			disabled: (this.readonly != null) ? this.readonly : this.map.readonly,
-			select_placeholder: E('em', _('unspecified')),
+			select_placeholder: E('em', this.emptylabel || _('unspecified')),
 			display_items: this.display_size || this.size || 3,
 			dropdown_items: this.dropdown_size || this.size || 5,
 			datatype: this.multiple ? 'list(uciname)' : 'uciname',
@@ -418,8 +561,8 @@ var CBINetworkSelect = form.ListValue.extend({
 			create: !this.nocreate,
 			create_markup: '' +
 				'<li data-value="{{value}}">' +
-					'<span class="ifacebadge" style="background:repeating-linear-gradient(45deg,rgba(204,204,204,0.5),rgba(204,204,204,0.5) 5px,rgba(255,255,255,0.5) 5px,rgba(255,255,255,0.5) 10px)">' +
-						'{{value}}: <em>('+_('create')+')</em>' +
+					'<span class="ifacebadge" style="' + unknownBadgeStyle + '">' +
+						'{{value}}: <em>('+(this.createlabel || _('create'))+')</em>' +
 					'</span>' +
 				'</li>'
 		});
@@ -427,26 +570,36 @@ var CBINetworkSelect = form.ListValue.extend({
 		return widget.render();
 	},
 
-	textvalue: function(section_id) {
-		var cfgvalue = this.cfgvalue(section_id),
-		    values = L.toArray((cfgvalue != null) ? cfgvalue : this.default),
-		    rv = E([]);
+	textvalue(section_id) {
+		const cfgvalue = this.cfgvalue(section_id);
+		const values = L.toArray((cfgvalue != null) ? cfgvalue : this.default);
+		const rv = E([]);
+		const shown = [];
 
-		for (var i = 0; i < (this.networks || []).length; i++) {
-			var network = this.networks[i],
-			    name = network.getName();
+		for (let network of this.networks) {
+			const name = network.getName();
 
 			if (values.indexOf(name) == -1)
 				continue;
 
-			if (rv.length)
+			if (rv.firstChild)
 				L.dom.append(rv, ' ');
 
 			L.dom.append(rv, this.renderIfaceBadge(network));
+			shown.push(name);
+		}
+
+		if (this.keepunknown) {
+			for (const name of values.filter(v => !shown.includes(v))) {
+				if (rv.firstChild)
+					L.dom.append(rv, ' ');
+
+				L.dom.append(rv, this.renderUnknownBadge(name));
+			}
 		}
 
 		if (!rv.firstChild)
-			rv.appendChild(E('em', _('unspecified')));
+			rv.appendChild(E('em', this.emptylabel || _('unspecified')));
 
 		return rv;
 	},
@@ -455,7 +608,7 @@ var CBINetworkSelect = form.ListValue.extend({
 var CBIDeviceSelect = form.ListValue.extend({
 	__name__: 'CBI.DeviceSelect',
 
-	load: function(section_id) {
+	load(section_id) {
 		return Promise.all([
 			network.getDevices(),
 			this.noaliases ? null : network.getNetworks()
@@ -467,11 +620,11 @@ var CBIDeviceSelect = form.ListValue.extend({
 		}, this));
 	},
 
-	filter: function(section_id, value) {
+	filter(section_id, value) {
 		return true;
 	},
 
-	renderWidget: function(section_id, option_index, cfgvalue) {
+	renderWidget(section_id, option_index, cfgvalue) {
 		var values = L.toArray((cfgvalue != null) ? cfgvalue : this.default),
 		    choices = {},
 		    checked = {},
@@ -485,10 +638,9 @@ var CBIDeviceSelect = form.ListValue.extend({
 		if (!this.multiple && (this.rmempty || this.optional))
 			choices[''] = E('em', _('unspecified'));
 
-		for (var i = 0; i < this.devices.length; i++) {
-			var device = this.devices[i],
-			    name = device.getName(),
-			    type = device.getType();
+		for (let device of this.devices) {
+			const name = device.getName();
+			const type = device.getType();
 
 			if (name == 'lo' || name == this.exclude || !this.filter(section_id, name))
 				continue;
@@ -502,7 +654,7 @@ var CBIDeviceSelect = form.ListValue.extend({
 			if (this.noinactive && device.isUp() == false)
 				continue;
 
-			var item = E([
+			const item = E([
 				E('img', {
 					'title': device.getI18n(),
 					'src': L.resource('icons/%s%s.svg'.format(type, device.isUp() ? '' : '_disabled'))
@@ -511,7 +663,7 @@ var CBIDeviceSelect = form.ListValue.extend({
 				E('span', { 'class': 'hide-close'}, [ device.getI18n() ])
 			]);
 
-			var networks = device.getNetworks();
+			const networks = device.getNetworks();
 
 			if (networks.length > 0)
 				L.dom.append(item.lastChild, [ ' (', networks.map(function(n) { return n.getName() }).join(', '), ')' ]);
@@ -524,10 +676,9 @@ var CBIDeviceSelect = form.ListValue.extend({
 		}
 
 		if (this.networks != null) {
-			for (var i = 0; i < this.networks.length; i++) {
-				var net = this.networks[i],
-				    device = network.instantiateDevice('@%s'.format(net.getName()), net),
-				    name = device.getName();
+			for (let net of this.networks) {
+				const device = network.instantiateDevice('@%s'.format(net.getName()), net);
+				const name = device.getName();
 
 				if (name == '@loopback' || name == this.exclude || !this.filter(section_id, name))
 					continue;
@@ -535,7 +686,7 @@ var CBIDeviceSelect = form.ListValue.extend({
 				if (this.noinactive && net.isUp() == false)
 					continue;
 
-				var item = E([
+				const item = E([
 					E('img', {
 						'title': device.getI18n(),
 						'src': L.resource('icons/alias%s.svg'.format(device.isUp() ? '' : '_disabled'))
@@ -567,27 +718,27 @@ var CBIDeviceSelect = form.ListValue.extend({
 		}
 
 		if (!this.nocreate) {
-			var keys = Object.keys(checked).sort(L.naturalCompare);
+			const keys = Object.keys(checked).sort(L.naturalCompare);
 
-			for (var i = 0; i < keys.length; i++) {
-				if (choices.hasOwnProperty(keys[i]))
+			for (let k of keys) {
+				if (choices.hasOwnProperty(k))
 					continue;
 
-				choices[keys[i]] = E([
+				choices[k] = E([
 					E('img', {
 						'title': _('Absent Interface'),
 						'src': L.resource('icons/ethernet_disabled.svg')
 					}),
-					E('span', { 'class': 'hide-open' }, [ keys[i] ]),
-					E('span', { 'class': 'hide-close'}, [ '%s: "%h"'.format(_('Absent Interface'), keys[i]) ])
+					E('span', { 'class': 'hide-open' }, [ k ]),
+					E('span', { 'class': 'hide-close'}, [ '%s: "%h"'.format(_('Absent Interface'), k) ])
 				]);
 
-				values.push(keys[i]);
-				order.push(keys[i]);
+				values.push(k);
+				order.push(k);
 			}
 		}
 
-		var widget = new ui.Dropdown(this.multiple ? values : values[0], choices, {
+		const widget = new ui.Dropdown(this.multiple ? values : values[0], choices, {
 			id: this.cbid(section_id),
 			sort: order,
 			multiple: this.multiple,
@@ -613,19 +764,56 @@ var CBIDeviceSelect = form.ListValue.extend({
 var CBIUserSelect = form.ListValue.extend({
 	__name__: 'CBI.UserSelect',
 
-	load: function(section_id) {
-		return getUsers().then(L.bind(function(users) {
+	load(section_id) {
+		return Promise.all([
+			getUsers(),
+			this.groups ? getGroups() : []
+		]).then(L.bind(function(res) {
+			var users = res[0],
+			    groups = res[1],
+			    prefixes = L.toArray(this.groups === true ? '@' : this.groups);
+
 			delete this.keylist;
 			delete this.vallist;
-			for (var i = 0; i < users.length; i++) {
+
+			for (var i = 0; i < users.length; i++)
 				this.value(users[i]);
-			}
+
+			for (var p = 0; p < prefixes.length; p++)
+				for (var j = 0; j < groups.length; j++)
+					this.value(prefixes[p] + groups[j]);
 
 			return this.super('load', section_id);
 		}, this));
 	},
 
-	filter: function(section_id, value) {
+	renderWidget(section_id, option_index, cfgvalue) {
+		if (this.multiple)
+			return form.MultiValue.prototype.renderWidget.apply(this, arguments);
+
+		return this.super('renderWidget', section_id, option_index, cfgvalue);
+	},
+
+	cfgvalue(section_id, set_value) {
+		const val = this.super('cfgvalue', arguments);
+
+		if (!this.multiple)
+			return val;
+
+		return L.toArray(val).join(' ').split(/[\s,]+/).filter(Boolean);
+	},
+
+	write(section_id, formvalue) {
+		if (!this.multiple)
+			return this.super('write', section_id, formvalue);
+
+		var list = L.toArray(formvalue).map(function(u) { return u.trim(); }).filter(Boolean);
+		if (list.length === 0)
+			return this.remove(section_id);
+		return this.super('write', section_id, list.join(this.delimiter || ' '));
+	},
+
+	filter(section_id, value) {
 		return true;
 	},
 });
@@ -633,8 +821,10 @@ var CBIUserSelect = form.ListValue.extend({
 var CBIGroupSelect = form.ListValue.extend({
 	__name__: 'CBI.GroupSelect',
 
-	load: function(section_id) {
+	load(section_id) {
 		return getGroups().then(L.bind(function(groups) {
+			delete this.keylist;
+			delete this.vallist;
 			for (var i = 0; i < groups.length; i++) {
 				this.value(groups[i]);
 			}
@@ -643,7 +833,7 @@ var CBIGroupSelect = form.ListValue.extend({
 		}, this));
 	},
 
-	filter: function(section_id, value) {
+	filter(section_id, value) {
 		return true;
 	},
 });
@@ -652,6 +842,7 @@ var CBIGroupSelect = form.ListValue.extend({
 return L.Class.extend({
 	ZoneSelect: CBIZoneSelect,
 	ZoneForwards: CBIZoneForwards,
+	IPSelect: CBIIPSelect,
 	NetworkSelect: CBINetworkSelect,
 	DeviceSelect: CBIDeviceSelect,
 	UserSelect: CBIUserSelect,

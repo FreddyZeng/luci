@@ -54,6 +54,9 @@ return view.extend({
 		o = s.taboption('general', form.Value, 'description', _('Description'));
 		o.placeholder = 'Ksmbd on OpenWrt';
 		
+		o = s.taboption('general', form.Flag, 'allow_guest_ipc', _('Allow guest on IPC$.'),
+			_('Add optional guest access to IPC$ share, disabled by default'));
+
 		o = s.taboption('general', form.Flag, 'allow_legacy_protocols', _('Allow legacy (insecure) protocols/authentication.'),
 			_('Allow legacy smb(v1)/Lanman connections, needed for older devices without smb(v2.1/3) support.'));
 
@@ -94,7 +97,11 @@ return view.extend({
 
 		s.option(form.Flag, 'force_root', _('Force Root'));
 
-		o = s.option(form.Value, 'users', _('Allowed users'));
+		o = s.option(widgets.UserSelect, 'users', _('Allowed users'));
+		o.create = true;
+		o.groups = [ '@', '+' ];
+		o.multiple = true;
+		o.delimiter = ',';
 		o.rmempty = true;
 
 		o = s.option(form.Flag, 'guest_ok', _('Allow guests'));

@@ -7,7 +7,6 @@
 'require view';
 
 const RESOLV_FILE = '/tmp/resolv.conf.d/resolv.conf.auto';
-const LOGERR_CMD = "logread -e 'unbound.*error.*ssl library'";
 const HELP_URL = 'https://github.com/openwrt/packages/blob/master/net/unbound/files/README.md';
 
 let section_enabled = false;
@@ -23,13 +22,17 @@ const callRcInit = rpc.declare({
 return view.extend({
 	load() {
 		return Promise.all([
-			uci.load('unbound'),
 			fs.read(RESOLV_FILE).catch(() => ''),
-			fs.exec(LOGERR_CMD).catch(() => ''),
-		]).then(([_, resolv, logerr]) => ({
-			resolvContent: resolv || '',
-			logerr: logerr ? logerr.trim().slice(-250) : null,
-		}));
+			L.resolveDefault(fs.exec_direct('/sbin/logread', ['-e', 'unbound:']), ''),
+			uci.load('unbound'),
+		]).then(([resolv, log]) => {
+			const logerr = log.split('\n').filter(l => /error.*ssl library/.test(l)).join('\n').trim();
+
+			return {
+				resolvContent: resolv || '',
+				logerr: logerr ? logerr.slice(-250) : null,
+			};
+		});
 	},
 
 	render({resolvContent, logerr}) {
@@ -38,12 +41,12 @@ return view.extend({
 		daemon_enabled = uci.get('unbound', 'ub_main', 'enabled');
 
 		if (logerr) {
-			ui.addTimeLimitedNotification(null, E('p', _('Note: SSL/TLS library is missing an API. Please review syslog. >> logread ... ') + logerr), 7000, 'warning');
+			ui.addTimeLimitedNotification(null, E('p', [ _('Note: SSL/TLS library is missing an API. Please review syslog. >> logread ... '), logerr ]), 7000, 'warning');
 		}
 
 		const s = m.section(form.TableSection, 'zone', _('Zones'),
 			_('Organize directed forward, stub, and authoritative zones' +
-			' <a href=\"%s\" target=\"_blank\">(help)</a>.'.format(HELP_URL)));
+			' <a href="%s" target="_blank">(help)</a>.'.format(HELP_URL)));
 		s.anonymous = false;
 		s.addremove = true;
 		s.sortable = true;
@@ -126,6 +129,7 @@ return view.extend({
 		ena.load = (section_id) => { 
 			let _temp = uci.get('unbound', section_id, 'enabled');
 			if (_temp === '1') section_enabled = true;
+			return _temp;
 		}
 
 		return m.render();

@@ -2,6 +2,7 @@
 'require view';
 'require poll';
 'require fs';
+'require dom';
 'require ui';
 'require uci';
 'require form';
@@ -9,56 +10,366 @@
 'require tools.widgets as widgets';
 
 /*
-	change the status of travelmate stations
+	Cipher helper function
 */
-function handleToggle(sid) {
-	var w_device, w_ssid, w_bssid, t_sections, row, element, value, enabled;
+function resolveCipher(cipherRaw) {
+	const cipherMap = {
+		'2': { name: 'TKIP', aes: false },
+		'4': { name: 'CCMP', aes: true },
+		'6': { name: 'BIP', aes: false },
+		'8': { name: 'GCMP', aes: true },
+		'9': { name: 'GCMP-256', aes: true },
+		'10': { name: 'CCMP-256', aes: true },
+		'11': { name: 'BIP-GMAC-128', aes: false },
+		'12': { name: 'BIP-GMAC-256', aes: false },
+		'13': { name: 'BIP-CMAC-256', aes: false }
+	};
+	if (!cipherRaw) return { name: 'unknown', aes: false };
 
-	w_device = uci.get('wireless', sid, 'device');
-	w_ssid = uci.get('wireless', sid, 'ssid');
-	w_bssid = uci.get('wireless', sid, 'bssid');
-	t_sections = uci.sections('travelmate', 'uplink');
+	// lookup by OUI suite id (e.g. "00-0f-ac:4")
+	if (cipherRaw.includes(':')) {
+		const id = cipherRaw.split(':').pop();
+		if (cipherMap[id]) return cipherMap[id];
+		return { name: `unknown (${cipherRaw})`, aes: false };
+	}
 
-	for (var i = 0; i < t_sections.length; i++) {
-		if (t_sections[i].device === w_device && t_sections[i].ssid === w_ssid && t_sections[i].bssid === w_bssid) {
-			value = t_sections[i]['enabled'];
-			value = (value == 0 ? 1 : 0);
-			enabled = (value == 0 ? 'No' : 'Yes');
-			uci.set('travelmate', t_sections[i]['.name'], 'enabled', value);
-			uci.save().then(function () {
-				row = document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(sid));
-				element = row.querySelector('.cbi-value-field');
-				element.textContent = enabled;
-				row.setAttribute('style', 'opacity: 0.5; color: #37c !important;');
+	// fallback: lookup by name (e.g. raw "CCMP" from iwinfo)
+	for (const k in cipherMap) {
+		if (cipherMap[k].name === cipherRaw) return cipherMap[k];
+	}
+	return { name: cipherRaw, aes: false };
+}
+
+/*
+	resolve the cipher list of a scan result, AES capable if any cipher is
+*/
+function resolveCiphers(list) {
+	if (!list.length) return { name: 'unknown', aes: false };
+
+	const res = list.map(c => resolveCipher(c));
+
+	return { name: res.map(c => c.name).join('+'), aes: res.some(c => c.aes) };
+}
+
+/*
+	cipher suffix of the encryption value for the cipher list of a scan result:
+	CCMP if offered, otherwise the other AES cipher or TKIP, no suffix (cipher
+	'auto') if none of them is known
+*/
+function cipherSuffix(list) {
+	const names = list.map(c => resolveCipher(c).name);
+	const cipher = [
+		[ 'CCMP', 'ccmp' ],
+		[ 'GCMP-256', 'gcmp256' ],
+		[ 'CCMP-256', 'ccmp256' ],
+		[ 'GCMP', 'gcmp' ],
+		[ 'TKIP', 'tkip' ]
+	].find(c => names.includes(c[0]));
+
+	return cipher ? '+' + cipher[1] : '';
+}
+
+/*
+	label of an encryption value, any value without a fixed label is labeled
+	by its mode and cipher suffix, e.g. 'wpa2+gcmp256' or 'psk2' as written
+	by the LuCI wireless page for cipher 'auto'
+*/
+function encryptionLabel(value) {
+	const labels = {
+		'sae': _('WPA3 PSK (SAE)'),
+		'sae-mixed': _('Mixed WPA2/WPA3 PSK (CCMP)'),
+		'psk2+ccmp': _('WPA2 PSK (CCMP)'),
+		'psk2+tkip': _('WPA2 PSK (TKIP)'),
+		'psk+ccmp': _('WPA PSK (CCMP)'),
+		'psk+tkip': _('WPA PSK (TKIP)'),
+		'psk-mixed+ccmp': _('Mixed WPA/WPA2 PSK (CCMP)'),
+		'psk-mixed+tkip': _('Mixed WPA/WPA2 PSK (TKIP)'),
+		'wpa3': _('WPA3 802.1X'),
+		'wpa3-mixed': _('Mixed WPA2/WPA3 802.1X'),
+		'wpa2+ccmp': _('WPA2 802.1X (CCMP)'),
+		'wpa2+tkip': _('WPA2 802.1X (TKIP)'),
+		'wpa+ccmp': _('WPA 802.1X (CCMP)'),
+		'wpa+tkip': _('WPA 802.1X (TKIP)'),
+		'wpa-mixed+ccmp': _('Mixed WPA/WPA2 802.1X (CCMP)'),
+		'wpa-mixed+tkip': _('Mixed WPA/WPA2 802.1X (TKIP)'),
+		'owe': _('WPA3 OWE'),
+		'none': _('Open')
+	};
+	const modes = {
+		'sae': _('WPA3 PSK (SAE)'),
+		'psk2': _('WPA2 PSK'),
+		'psk': _('WPA PSK'),
+		'psk-mixed': _('Mixed WPA/WPA2 PSK'),
+		'wpa3': _('WPA3 802.1X'),
+		'wpa3-mixed': _('Mixed WPA2/WPA3 802.1X'),
+		'wpa3-192': _('WPA3 802.1X 192-bit'),
+		'wpa2': _('WPA2 802.1X'),
+		'wpa': _('WPA 802.1X'),
+		'wpa-mixed': _('Mixed WPA/WPA2 802.1X'),
+		'wep-open': _('WEP Open System'),
+		'wep-shared': _('WEP Shared Key')
+	};
+	const ciphers = { 'aes': 'CCMP', 'ccmp': 'CCMP', 'ccmp256': 'CCMP-256', 'gcmp': 'GCMP', 'gcmp256': 'GCMP-256', 'tkip': 'TKIP' };
+	const [ mode, ...suffix ] = String(value).split('+');
+
+	if (labels[value])
+		return labels[value];
+	else if (!modes[mode])
+		return String(value);
+	else if (suffix.length)
+		return '%s (%s)'.format(modes[mode], suffix.map(c => ciphers[c] ?? c.toUpperCase()).join('+'));
+	else if (/^(psk|wpa)(2|-mixed)?$/.test(mode))
+		return '%s (%s)'.format(modes[mode], _('auto'));
+
+	return modes[mode];
+}
+
+/*
+	encryption values offered in the uplink dialogs
+*/
+function encryptionValues(o) {
+	[
+		'sae', 'sae-mixed',
+		'psk2', 'psk2+ccmp', 'psk2+tkip',
+		'psk', 'psk+ccmp', 'psk+tkip',
+		'psk-mixed', 'psk-mixed+ccmp', 'psk-mixed+tkip',
+		'wpa3', 'wpa3-mixed', 'wpa3-192',
+		'wpa2', 'wpa2+ccmp', 'wpa2+tkip',
+		'wpa', 'wpa+ccmp', 'wpa+tkip',
+		'wpa-mixed', 'wpa-mixed+ccmp', 'wpa-mixed+tkip',
+		'owe', 'none'
+	].forEach(value => o.value(value, encryptionLabel(value)));
+}
+
+/*
+	add an encryption value the list does not offer yet, so that the list
+	shows it and saving the dialog keeps it
+*/
+function encryptionValue(o, value) {
+	if (value != null && !(o.keylist || []).includes(value))
+		o.value(value, encryptionLabel(value));
+}
+
+/*
+	normalize a bssid to upper case for case-insensitive comparison
+*/
+function normBssid(bssid) {
+	return (bssid || '').toUpperCase();
+}
+
+/*
+	identity of all networks already configured as travelmate uplink
+*/
+function configuredUplinks(iface) {
+	const sections = uci.sections('wireless', 'wifi-iface');
+	const list = [];
+
+	for (let i = 0; i < sections.length; i++) {
+		if (sections[i].network === iface && sections[i].mode === 'sta') {
+			list.push({
+				device: sections[i].device || '',
+				ssid: sections[i].ssid || '',
+				bssid: normBssid(sections[i].bssid)
 			});
 		}
 	}
+	return list;
+}
+
+/*
+	check whether a scanned network is already configured, an uplink
+	without bssid matches every bssid of the same ssid
+*/
+function isConfigured(list, radio, ssid, bssid) {
+	if (!ssid) {
+		return false;
+	}
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].device !== radio || list[i].ssid !== ssid) {
+			continue;
+		}
+		if (!list[i].bssid || list[i].bssid === normBssid(bssid)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+	scan dialog styles, aligned with the overview page
+*/
+function scanStyle() {
+	return E('style', { 'type': 'text/css' }, [
+		'#trm-scan {' +
+		'--trm-card-bg: rgba(128,128,128,.07);' +
+		'--trm-card-border: rgba(128,128,128,.28);' +
+		'--trm-muted: GrayText;' +
+		'--trm-ok: #1f8a5f;' +
+		'--trm-err: #c0392b;' +
+		'--trm-warn: #b7791f;' +
+		'}' +
+		'@media (prefers-color-scheme: dark) {' +
+		'#trm-scan {' +
+		'--trm-ok: #63c79b;' +
+		'--trm-err: #e8897e;' +
+		'--trm-warn: #e0b35c;' +
+		'}}' +
+		'#trm-scan .trm-list { display: grid; gap: .5em; margin-bottom: .75em; }' +
+		'#trm-scan .trm-card { display: grid; gap: .4em; background: var(--trm-card-bg); border: 1px solid var(--trm-card-border); border-radius: 8px; padding: .6em .8em; min-width: 0; }' +
+		'#trm-scan .trm-head { display: flex; align-items: baseline; gap: .6em; }' +
+		'#trm-scan .trm-ssid { flex: 1 1 auto; min-width: 0; font-size: 1.1em; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }' +
+		'#trm-scan .trm-qual { flex: 0 0 auto; font-variant-numeric: tabular-nums; }' +
+		'#trm-scan .trm-bar { height: .35em; border-radius: 3px; background: var(--trm-card-border); overflow: hidden; }' +
+		'#trm-scan .trm-bar-fill { height: 100%; background: var(--trm-muted); }' +
+		'#trm-scan .trm-card[data-signal="good"] .trm-qual { color: var(--trm-ok); }' +
+		'#trm-scan .trm-card[data-signal="good"] .trm-bar-fill { background: var(--trm-ok); }' +
+		'#trm-scan .trm-card[data-signal="weak"] .trm-qual { color: var(--trm-warn); }' +
+		'#trm-scan .trm-card[data-signal="weak"] .trm-bar-fill { background: var(--trm-warn); }' +
+		'#trm-scan .trm-card[data-signal="low"] .trm-qual { color: var(--trm-err); }' +
+		'#trm-scan .trm-card[data-signal="low"] .trm-bar-fill { background: var(--trm-err); }' +
+		'#trm-scan .trm-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .35em .6em; font-size: .85em; color: var(--trm-muted); }' +
+		'#trm-scan .trm-mono { font-family: monospace; }' +
+		'#trm-scan .trm-chip { padding: .1em .5em; border-radius: 6px; border: 1px solid var(--trm-card-border); }' +
+		'#trm-scan .trm-chip-open { color: var(--trm-warn); border-color: var(--trm-warn); }' +
+		'#trm-scan .trm-act { margin-left: auto; }' +
+		'#trm-scan .trm-known { color: var(--trm-ok); }' +
+		'#trm-scan .trm-empty { color: var(--trm-muted); padding: .5em 0; }'
+	]);
+}
+
+/*
+	render a single scan result card
+*/
+function scanCard(quality, minQuality, ssidNode, channel, bssid, encLabel, encOpen, action) {
+	const value = isNaN(quality) ? 0 : Math.max(0, Math.min(100, quality));
+	let signal = 'low';
+
+	if (value >= Math.min(100, minQuality + 25)) {
+		signal = 'good';
+	} else if (value >= minQuality) {
+		signal = 'weak';
+	}
+
+	return E('div', { 'class': 'trm-card', 'data-signal': signal }, [
+		E('div', { 'class': 'trm-head' }, [
+			E('div', { 'class': 'trm-ssid' }, [ssidNode]),
+			E('span', { 'class': 'trm-qual' }, [value + ' %'])
+		]),
+		E('div', { 'class': 'trm-bar' }, [
+			E('div', { 'class': 'trm-bar-fill', 'style': 'width:' + value + '%' })
+		]),
+		E('div', { 'class': 'trm-foot' }, [
+			E('span', { 'class': 'trm-chip' + (encOpen ? ' trm-chip-open' : '') }, [encLabel]),
+			E('span', {}, [_('Channel') + ' ' + channel]),
+			E('span', { 'class': 'trm-mono' }, [bssid]),
+			E('div', { 'class': 'trm-act' }, [action])
+		])
+	]);
+}
+
+/*
+	name of the travelmate 'uplink' section of a wireless station, null if it
+	has none, e.g. a station configured on the LuCI wireless page
+*/
+function uplinkSection(sid) {
+	const w_device = uci.get('wireless', sid, 'device');
+	const w_ssid = uci.get('wireless', sid, 'ssid');
+	const w_bssid = uci.get('wireless', sid, 'bssid');
+	const t_sections = uci.sections('travelmate', 'uplink');
+
+	for (let i = 0; i < t_sections.length; i++) {
+		if (t_sections[i].device === w_device && t_sections[i].ssid === w_ssid && normBssid(t_sections[i].bssid) === normBssid(w_bssid)) {
+			return t_sections[i]['.name'];
+		}
+	}
+	return null;
+}
+
+/*
+	add the travelmate 'uplink' section of a wireless station, with the
+	defaults of a new uplink (enabled, default vpn) if requested
+*/
+function addUplink(sid, defaults) {
+	const vpn_stdiface = uci.get('travelmate', 'global', 'trm_stdvpniface');
+	const t_sid = uci.add('travelmate', 'uplink');
+
+	if (defaults) {
+		uci.set('travelmate', t_sid, 'enabled', '1');
+	}
+	uci.set('travelmate', t_sid, 'device', uci.get('wireless', sid, 'device'));
+	uci.set('travelmate', t_sid, 'ssid', uci.get('wireless', sid, 'ssid'));
+	uci.set('travelmate', t_sid, 'bssid', uci.get('wireless', sid, 'bssid'));
+	if (defaults && vpn_stdiface) {
+		uci.set('travelmate', t_sid, 'vpn', '1');
+		uci.set('travelmate', t_sid, 'vpniface', vpn_stdiface);
+	}
+	return t_sid;
+}
+
+/*
+	change the status of travelmate stations
+*/
+function handleToggle(sid) {
+	let t_sid, row, element, value, enabled;
+
+	t_sid = uplinkSection(sid);
+	if (t_sid) {
+		value = uci.get('travelmate', t_sid, 'enabled');
+		value = (value == 0 ? 1 : 0);
+		uci.set('travelmate', t_sid, 'enabled', value);
+	} else {
+		/* a station without uplink section counts as disabled, add it enabled */
+		addUplink(sid, true);
+		value = 1;
+	}
+	enabled = (value == 0 ? _('No') : _('Yes'));
+	return uci.save().then(function () {
+		row = document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(sid));
+		if (row) {
+			element = row.querySelector('.cbi-value-field');
+			if (element) {
+				element.textContent = enabled;
+			}
+			row.setAttribute('style', 'opacity: 0.5; color: #37c !important;');
+		}
+	});
 }
 
 /*
 	remove wireless and stale travelmate sections
 */
 function handleRemove(sid) {
-	var w_sections, t_sections, match, row;
+	let w_sections, t_sections, match, row, open, count;
 
 	uci.remove('wireless', sid);
 	w_sections = uci.sections('wireless', 'wifi-iface');
 	t_sections = uci.sections('travelmate', 'uplink');
-	for (var i = 0; i < t_sections.length; i++) {
+
+	for (let i = 0; i < t_sections.length; i++) {
 		match = false;
-		for (var j = 0; j < w_sections.length; j++) {
-			if (t_sections[i].device === w_sections[j].device && t_sections[i].ssid === w_sections[j].ssid && t_sections[i].bssid === w_sections[j].bssid) {
+		for (let j = 0; j < w_sections.length; j++) {
+			if (t_sections[i].device === w_sections[j].device && t_sections[i].ssid === w_sections[j].ssid && normBssid(t_sections[i].bssid) === normBssid(w_sections[j].bssid)) {
 				match = true;
 				break;
 			}
 		}
 		if (match === false) {
+			open = +t_sections[i].opensta || 0;
+			if (open === 1) {
+				count = +uci.get('travelmate', 'global', 'trm_autoaddcnt') || 0;
+				if (count > 0) {
+					count--;
+					uci.set('travelmate', 'global', 'trm_autoaddcnt', count);
+				}
+			}
 			uci.remove('travelmate', t_sections[i]['.name']);
 		}
 	}
 	return uci.save().then(function () {
 		row = document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(sid));
-		row.setAttribute('style', 'opacity: 0.5; color: #a22 !important;');
+		if (row) {
+			row.setAttribute('style', 'opacity: 0.5; color: #a22 !important;');
+		}
 	});
 }
 
@@ -66,38 +377,11 @@ function handleRemove(sid) {
 	add missing travelmate sections
 */
 function handleSectionsAdd(iface) {
-	var w_sections, t_sections, match;
+	const w_sections = uci.sections('wireless', 'wifi-iface');
 
-	w_sections = uci.sections('wireless', 'wifi-iface');
-	t_sections = uci.sections('travelmate', 'uplink');
-
-	for (var i = 0; i < w_sections.length; i++) {
-		if (w_sections[i].mode !== 'sta' || w_sections[i].network !== iface) {
-			continue;
-		}
-		match = false;
-		for (var j = 0; j < t_sections.length; j++) {
-			if (w_sections[i].device === t_sections[j].device && w_sections[i].ssid === t_sections[j].ssid && w_sections[i].bssid === t_sections[j].bssid) {
-				match = true;
-				break;
-			}
-		}
-		if (match === false) {
-			var vpn_stdservice = uci.get('travelmate', 'global', 'trm_stdvpnservice');
-			var vpn_stdiface = uci.get('travelmate', 'global', 'trm_stdvpniface');
-			var sid = uci.add('travelmate', 'uplink');
-
-			uci.set('travelmate', sid, 'enabled', '1');
-			uci.set('travelmate', sid, 'device', w_sections[i].device);
-			uci.set('travelmate', sid, 'ssid', w_sections[i].ssid);
-			uci.set('travelmate', sid, 'bssid', w_sections[i].bssid);
-			uci.set('travelmate', sid, 'con_start_expiry', '0');
-			uci.set('travelmate', sid, 'con_end_expiry', '0');
-			if (vpn_stdservice && vpn_stdiface) {
-				uci.set('travelmate', sid, 'vpn', '1');
-				uci.set('travelmate', sid, 'vpnservice', vpn_stdservice);
-				uci.set('travelmate', sid, 'vpniface', vpn_stdiface);
-			}
+	for (let i = 0; i < w_sections.length; i++) {
+		if (w_sections[i].mode === 'sta' && w_sections[i].network === iface && !uplinkSection(w_sections[i]['.name'])) {
+			addUplink(w_sections[i]['.name'], true);
 		}
 	}
 }
@@ -106,35 +390,20 @@ function handleSectionsAdd(iface) {
 	update travelmate sections
 */
 function handleSectionsVal(action, section_id, option, value) {
-	var date, oldValue, w_device, w_ssid, w_bssid, t_sections;
+	let t_sid = uplinkSection(section_id);
 
-	w_device = uci.get('wireless', section_id, 'device');
-	w_ssid = uci.get('wireless', section_id, 'ssid');
-	w_bssid = uci.get('wireless', section_id, 'bssid');
-	t_sections = uci.sections('travelmate', 'uplink');
-
-	for (var i = 0; i < t_sections.length; i++) {
-		if (t_sections[i].device === w_device && t_sections[i].ssid === w_ssid && t_sections[i].bssid === w_bssid) {
-			if (action === 'get') {
-				return t_sections[i][option];
-			}
-			else if (action === 'set') {
-				if (option === 'enabled') {
-					oldValue = t_sections[i][option];
-					if (oldValue !== value && value === '0') {
-						date = new Date(new Date().getTime() - new Date().getTimezoneOffset() * 60 * 1000).toISOString().substr(0, 19).replace(/-/g, '.').replace('T', '-');
-						uci.set('travelmate', t_sections[i]['.name'], 'con_end', date);
-					}
-					else if (oldValue !== value && value === '1') {
-						uci.unset('travelmate', t_sections[i]['.name'], 'con_end');
-					}
-				}
-				return uci.set('travelmate', t_sections[i]['.name'], option, value);
-			}
-			else if (action === 'del') {
-				return uci.unset('travelmate', t_sections[i]['.name'], option);
-			}
-		}
+	if (action === 'set') {
+		/*
+			a station without uplink section, e.g. configured on the LuCI
+			wireless page, gets it when its dialog is saved, with the values
+			of the dialog
+		*/
+		t_sid ??= addUplink(section_id, false);
+		return uci.set('travelmate', t_sid, option, value);
+	} else if (t_sid && action === 'get') {
+		return uci.get('travelmate', t_sid, option);
+	} else if (t_sid && action === 'del') {
+		return uci.unset('travelmate', t_sid, option);
 	}
 }
 
@@ -142,15 +411,16 @@ function handleSectionsVal(action, section_id, option, value) {
 	update travelmate status
 */
 function handleStatus() {
+	let parseErrCount = 0;
 	poll.add(function () {
-		L.resolveDefault(fs.stat('/var/state/travelmate.refresh'), null).then(function (res) {
-			if (res) {
-				L.resolveDefault(fs.read('/var/state/travelmate.refresh'), null).then(async function (res) {
-					fs.remove('/var/state/travelmate.refresh');
-					if (res && res === 'ui_reload') {
+		return Promise.all([
+			L.resolveDefault(fs.stat('/var/run/travelmate/travelmate.refresh'), null).then(function (stat) {
+				if (!stat) return;
+				return L.resolveDefault(fs.read('/var/run/travelmate/travelmate.refresh'), null).then(async function (content) {
+					await fs.remove('/var/run/travelmate/travelmate.refresh');
+					if (content === 'ui_reload') {
 						location.reload();
-					}
-					else if (res && res === 'cfg_reload') {
+					} else if (content === 'cfg_reload') {
 						if (document.readyState === 'complete') {
 							uci.unload('wireless');
 							uci.unload('travelmate');
@@ -159,116 +429,148 @@ function handleStatus() {
 							uci.load('wireless'),
 							uci.load('travelmate')
 						]);
-						var rows, item, value;
-						rows = document.querySelectorAll('.cbi-section-table-row[data-sid]');
-						for (var i = 0; i < rows.length; i++) {
-							item = rows[i].querySelector('.cbi-value-field[data-title="Enabled"]');
-							value = handleSectionsVal('get', rows[i].getAttribute('data-sid'), 'enabled');
-							item.textContent = (value == 0 ? 'No' : 'Yes');
-						}
-					}
-				});
-			}
-		});
-		return L.resolveDefault(fs.stat('/tmp/trm_runtime.json'), null).then(function (res) {
-			if (res) {
-				L.resolveDefault(fs.read('/tmp/trm_runtime.json'), null).then(function (res) {
-					if (res) {
-						var info = JSON.parse(res);
-						if (info) {
-							var t_device, t_ssid, t_bssid, oldUplinkView, newUplinkView, uplinkColor,
-								uplinkId = info.data.station_id.trim().split('/'),
-								oldUplinkView = document.getElementsByName('uplinkStation'),
-								w_sections = uci.sections('wireless', 'wifi-iface'),
-								vpnStatus = info.data.ext_hooks.substr(13, 1);
-							t_device = uplinkId[0];
-							t_bssid = uplinkId[uplinkId.length - 1];
-							for (var i = 1; i < uplinkId.length - 1; i++) {
-								if (!t_ssid) {
-									t_ssid = uplinkId[i];
-								}
-								else {
-									t_ssid = t_ssid + '/' + uplinkId[i];
-								}
-							}
-							if (t_ssid === '-') {
-								if (oldUplinkView.length > 0) {
-									oldUplinkView[0].removeAttribute('style');
-									oldUplinkView[0].removeAttribute('name', 'uplinkStation');
-								}
-							}
-							else {
-								uplinkColor = (vpnStatus === "✔" ? 'rgb(68, 170, 68)' : 'rgb(51, 119, 204)');
-								for (var i = 0; i < w_sections.length; i++) {
-									newUplinkView = document.getElementById('cbi-wireless-' + w_sections[i]['.name']);
-									if (t_device === w_sections[i].device && t_ssid === w_sections[i].ssid && t_bssid === (w_sections[i].bssid || '-')) {
-										if (oldUplinkView.length === 0 && newUplinkView) {
-											newUplinkView.setAttribute('name', 'uplinkStation');
-											newUplinkView.setAttribute('style', 'text-align: left !important; color: ' + uplinkColor + ' !important;font-weight: bold !important;');
-										}
-										else if (oldUplinkView.length > 0 && newUplinkView && oldUplinkView[0].getAttribute('id') !== newUplinkView.getAttribute('id')) {
-											oldUplinkView[0].removeAttribute('style');
-											oldUplinkView[0].removeAttribute('name', 'uplinkStation');
-											newUplinkView.setAttribute('name', 'uplinkStation');
-											newUplinkView.setAttribute('style', 'text-align: left !important; color: ' + uplinkColor + ' !important;font-weight: bold !important;');
-										}
-										else if (newUplinkView && newUplinkView.style.color != uplinkColor) {
-											newUplinkView.setAttribute('style', 'text-align: left !important; color: ' + uplinkColor + ' !important;font-weight: bold !important;');
-										}
-									}
-								}
+						const rows = document.querySelectorAll('.cbi-section-table-row[data-sid]');
+						for (let i = 0; i < rows.length; i++) {
+							const item = rows[i].querySelector('.cbi-value-field[data-name="_enabled"]');
+							const value = handleSectionsVal('get', rows[i].getAttribute('data-sid'), 'enabled');
+							if (item) {
+								item.textContent = (value === '1' ? _('Yes') : _('No'));
 							}
 						}
 					}
 				});
-			}
-		});
-	}, 1);
+			}),
+			L.resolveDefault(fs.read('/var/run/travelmate/travelmate.runtime.json'), null).then(function (content) {
+				if (!content || !content.trim()) return;
+				let info = null;
+				try {
+					info = JSON.parse(content);
+					parseErrCount = 0;
+				} catch (e) {
+					parseErrCount++;
+					if (parseErrCount >= 5) {
+						ui.addNotification(null, E('p', _('Unable to parse the travelmate runtime information!')), 'error');
+						poll.stop();
+					}
+					return;
+				}
+				if (!info || !info.data) return;
+
+				const vpnMatch = (info.data.run_flags || '').match(/vpn:\s*(.)/);
+				const uplinkId = (info.data.station_id || '').trim().split('/');
+				const oldUplinkView = document.getElementsByName('uplinkStation');
+				const w_sections = uci.sections('wireless', 'wifi-iface');
+				const vpnStatus = vpnMatch ? vpnMatch[1] : '✘';
+
+				let t_device, t_ssid, t_bssid, newUplinkView, uplinkColor;
+				t_device = uplinkId[0];
+				t_bssid = uplinkId[uplinkId.length - 1];
+				for (let i = 1; i < uplinkId.length - 1; i++) {
+					if (!t_ssid) {
+						t_ssid = uplinkId[i];
+					} else {
+						t_ssid = t_ssid + '/' + uplinkId[i];
+					}
+				}
+				if (t_ssid === '-') {
+					if (oldUplinkView.length > 0) {
+						oldUplinkView[0].removeAttribute('style');
+						oldUplinkView[0].removeAttribute('name');
+					}
+				} else {
+					uplinkColor = (vpnStatus === '✔' ? 'rgb(68, 170, 68)' : 'rgb(51, 119, 204)');
+					for (let i = 0; i < w_sections.length; i++) {
+						newUplinkView = document.getElementById('cbi-wireless-' + w_sections[i]['.name']);
+						if (t_device === w_sections[i].device && t_ssid === w_sections[i].ssid && normBssid(t_bssid) === normBssid(w_sections[i].bssid || '-')) {
+							if (oldUplinkView.length === 0 && newUplinkView) {
+								newUplinkView.setAttribute('name', 'uplinkStation');
+								newUplinkView.setAttribute('style', 'text-align: left !important; color: ' + uplinkColor + ' !important;font-weight: bold !important;');
+							} else if (oldUplinkView.length > 0 && newUplinkView && oldUplinkView[0].getAttribute('id') !== newUplinkView.getAttribute('id')) {
+								oldUplinkView[0].removeAttribute('style');
+								oldUplinkView[0].removeAttribute('name');
+								newUplinkView.setAttribute('name', 'uplinkStation');
+								newUplinkView.setAttribute('style', 'text-align: left !important; color: ' + uplinkColor + ' !important;font-weight: bold !important;');
+							} else if (newUplinkView && newUplinkView.style.color !== uplinkColor) {
+								newUplinkView.setAttribute('style', 'text-align: left !important; color: ' + uplinkColor + ' !important;font-weight: bold !important;');
+							}
+						}
+					}
+				}
+			})
+		]);
+	}, 2);
 }
 
 return view.extend({
 	load: function () {
 		return Promise.all([
-			L.resolveDefault(fs.exec('/etc/init.d/travelmate', ['assoc']), null),
-			uci.load('wireless'),
-			uci.load('travelmate')
+			uci.load('wireless').catch(() => 0),
+			uci.load('travelmate').catch(() => 0)
 		]);
 	},
 
-	render: function (result) {
-		var m, s, o,
-			iface = uci.get('travelmate', 'global', 'trm_iface') || 'trm_wwan';
+	render: function () {
+		/*
+			basic config check
+		*/
+		if (!uci.sections('wireless', 'wifi-device').length) {
+			ui.addNotification(null, E('p', _('No wireless config / radio found!')), 'error');
+			return;
+		} else if (!uci.get('travelmate', 'global')) {
+			ui.addNotification(null, E('p', _('No travelmate config found!')), 'error');
+			return;
+		}
 
+		/*
+			main map
+		*/
+		let m, s, o, count;
+		let iface = uci.get('travelmate', 'global', 'trm_iface') || 'trm_wwan';
 		m = new form.Map('wireless');
 		m.chain('travelmate');
 		s = m.section(form.GridSection, 'wifi-iface', null, _('Overview of all configured uplinks for travelmate. \
-			You can edit, remove or prioritize existing uplinks by drag \&#38; drop and scan for new ones.<br /> \
+			You can edit, remove or prioritize existing uplinks by drag &#38; drop and scan for new ones.<br /> \
 			The currently used uplink connection is emphasized in <span style="color:rgb(51, 119, 204);font-weight:bold">blue</span>, \
 			an encrypted VPN uplink connection is emphasized in <span style="color:rgb(68, 170, 68);font-weight:bold">green</span>.'));
-		s.anonymous = true;
-		s.sortable = true;
 		s.filter = function (section_id) {
 			return (uci.get('wireless', section_id, 'network') == iface && uci.get('wireless', section_id, 'mode') == 'sta');
 		};
+		s.anonymous = true;
+		s.sortable = true;
+
 		s.tab('wireless', _('Wireless Settings'));
 		s.tab('travelmate', _('Travelmate Settings'));
 		s.tab('vpn', _('VPN Settings'));
 		s.renderRowActions = function (section_id) {
-			var btns;
-			btns = [
+			const btns = [
 				E('button', {
-					'class': 'btn cbi-button drag-handle center',
+					'class': 'cbi-button drag-handle center',
+					'style': 'float:none;margin-right:.4em;cursor:move;',
+					'draggable': true,
+					'dragstart': L.bind(function (ev) {
+						this.handleDragStart(ev, this.handleDrag);
+					}, this),
+					'dragend': L.bind(function (ev) {
+						this.handleDragEnd(ev, this.handleDrag);
+					}, this),
+					'touchmove': L.bind(function (ev) {
+						this.handleTouchMove(ev);
+					}, this),
+					'touchend': L.bind(function (ev) {
+						this.handleTouchEnd(ev);
+					}, this),
 					'title': _('Drag to reorder'),
-					'style': 'cursor:move',
 					'disabled': this.map.readonly || null
 				}, '☰'),
 				E('button', {
 					'class': 'cbi-button cbi-button-action important',
+					'style': 'float:none;margin-right:.4em;',
 					'title': _('Edit this network'),
 					'click': ui.createHandlerFn(this, 'renderMoreOptionsModal', section_id)
 				}, _('Edit')),
 				E('button', {
 					'class': 'cbi-button cbi-button-apply',
+					'style': 'float:none;margin-right:.4em;',
 					'title': _('Enable/Disable this network'),
 					'click': ui.createHandlerFn(this, handleToggle, section_id)
 				}, _('On/Off')),
@@ -278,7 +580,7 @@ return view.extend({
 					'click': ui.createHandlerFn(this, handleRemove, section_id)
 				}, _('Remove'))
 			];
-			return E('td', { 'class': 'td middle cbi-section-actions' }, E('div', btns));
+			return E('td', { 'class': 'td cbi-section-table-cell nowrap cbi-section-actions' }, E('div', btns));
 		};
 
 		o = s.taboption('travelmate', form.Flag, '_enabled', _('Enabled'));
@@ -303,92 +605,28 @@ return view.extend({
 		o = s.taboption('wireless', form.Value, 'bssid', _('BSSID'));
 		o.datatype = 'macaddr';
 		o.readonly = true;
+		o.textvalue = function (section_id) {
+			const bssid = uci.get('wireless', section_id, 'bssid');
+			return bssid ? '%h'.format(normBssid(bssid)) : null;
+		};
 
 		o = s.taboption('wireless', form.ListValue, 'encryption', _('Encryption'));
-		o.value('sae', _('WPA3 Pers. (SAE)'));
-		o.value('sae-mixed', _('WPA2/WPA3 Pers. (CCMP)'));
-		o.value('psk2', _('WPA2 Pers.'));
-		o.value('psk2+ccmp', _('WPA2 Pers. (CCMP)'));
-		o.value('psk2+tkip', _('WPA2 Pers. (TKIP)'));
-		o.value('psk', _('WPA Pers.'));
-		o.value('psk+ccmp', _('WPA Pers. (CCMP)'));
-		o.value('psk+tkip', _('WPA Pers. (TKIP)'));
-		o.value('psk-mixed+ccmp', _('WPA/WPA2 Pers. (CCMP)'));
-		o.value('psk-mixed+tkip', _('WPA/WPA2 Pers. (TKIP)'));
-		o.value('wpa3', _('WPA3 Ent. (CCMP)'));
-		o.value('wpa3-mixed', _('WPA2/WPA3 Ent. (CCMP)'));
-		o.value('wpa2', _('WPA2 Ent.'));
-		o.value('wpa2+ccmp', _('WPA2 Ent. (CCMP)'));
-		o.value('wpa2+tkip', _('WPA2 Ent. (TKIP)'));
-		o.value('wpa+ccmp', _('WPA Ent. (CCMP)'));
-		o.value('wpa+tkip', _('WPA Ent. (TKIP)'));
-		o.value('wpa-mixed+ccmp', _('WPA/WPA2 Ent. (CCMP)'));
-		o.value('wpa-mixed+tkip', _('WPA/WPA2 Ent. (TKIP)'));
-		o.value('owe', _('OWE'));
-		o.value('none', _('none'));
+		encryptionValues(o);
 		o.default = 'none';
+		o.load = function (section_id) {
+			const value = form.ListValue.prototype.load.call(this, section_id);
+
+			/*
+				keep a value the list does not offer, e.g. 'wpa2' as written by the
+				LuCI wireless page for cipher 'auto', otherwise the dialog shows the
+				first entry instead and saving it overwrites the uplink settings
+			*/
+			encryptionValue(this, value);
+			return value;
+		};
 		o.textvalue = function (section_id) {
-			var cfgvalue = this.map.data.get('wireless', section_id, 'encryption');
-			switch (cfgvalue) {
-				case 'sae':
-					cfgvalue = 'WPA3 Pers. (SAE)';
-					break;
-				case 'sae-mixed':
-					cfgvalue = 'WPA2/WPA3 Pers. (CCMP)';
-					break;
-				case 'psk2':
-					cfgvalue = 'WPA2 Pers.';
-					break;
-				case 'psk2+ccmp':
-					cfgvalue = 'WPA2 Pers. (CCMP)';
-					break;
-				case 'psk2+tkip':
-					cfgvalue = 'WPA2 Pers. (TKIP)';
-					break;
-				case 'psk':
-					cfgvalue = 'WPA Pers.';
-					break;
-				case 'psk-mixed+ccmp':
-					cfgvalue = 'WPA/WPA2 Pers. (CCMP)';
-					break;
-				case 'psk-mixed+tkip':
-					cfgvalue = 'WPA/WPA2 Pers. (TKIP)';
-					break;
-				case 'wpa3':
-					cfgvalue = 'WPA3 Ent. (CCMP)';
-					break;
-				case 'wpa3-mixed':
-					cfgvalue = 'WPA2/WPA3 Ent. (CCMP)';
-					break;
-				case 'wpa2':
-					cfgvalue = 'WPA2 Ent.';
-					break;
-				case 'wpa2+ccmp':
-					cfgvalue = 'WPA2 Ent. (CCMP)';
-					break;
-				case 'wpa2+tkip':
-					cfgvalue = 'WPA2 Ent. (TKIP)';
-					break;
-				case 'wpa+ccmp':
-					cfgvalue = 'WPA Ent. (CCMP)';
-					break;
-				case 'wpa+tkip':
-					cfgvalue = 'WPA Ent. (TKIP)';
-					break;
-				case 'wpa-mixed+ccmp':
-					cfgvalue = 'WPA/WPA2 Ent. (CCMP)';
-					break;
-				case 'wpa-mixed+tkip':
-					cfgvalue = 'WPA/WPA2 Ent. (TKIP)';
-					break;
-				case 'owe':
-					cfgvalue = 'WPA3 OWE (CCMP)';
-					break;
-				case 'none':
-					cfgvalue = 'none';
-					break;
-			}
-			return cfgvalue;
+			const cfgvalue = this.map.data.get('wireless', section_id, 'encryption');
+			return (cfgvalue != null) ? '%h'.format(encryptionLabel(cfgvalue)) : null;
 		};
 		handleStatus();
 
@@ -403,7 +641,6 @@ return view.extend({
 		o.password = true;
 
 		o = s.taboption('wireless', form.Value, 'password', _('Password'));
-		o.datatype = 'wpakey';
 		o.depends({ encryption: 'wpa', '!contains': true });
 		o.modalonly = true;
 		o.password = true;
@@ -415,6 +652,8 @@ return view.extend({
 		o.value('peap', _('PEAP'));
 		o.value('fast', _('FAST'));
 		o.default = 'peap';
+		/* wifi-scripts have no default EAP method, keep it when it equals the default */
+		o.rmempty = false;
 		o.modalonly = true;
 
 		o = s.taboption('wireless', form.ListValue, 'auth', _('Authentication'));
@@ -428,7 +667,14 @@ return view.extend({
 		o.value('EAP-TLS', _('EAP-TLS'));
 		o.value('auth=PAP', _('auth=PAP'));
 		o.value('auth=MSCHAPV2', _('auth=MSCHAPV2'));
-		o.default = 'EAP-MSCHAPV2';
+		/*
+			the phase 2 of wifi-scripts without auth: EAP-MSCHAPv2 for PEAP
+			and FAST, which only tunnel EAP methods, MSCHAPv2 for TTLS
+		*/
+		o.defaults = {
+			'MSCHAPV2': [{ eap_type: 'ttls' }],
+			'EAP-MSCHAPV2': []
+		};
 		o.depends({ encryption: 'wpa', '!contains': true });
 		o.modalonly = true;
 
@@ -449,9 +695,13 @@ return view.extend({
 		o.value('1', _('Optional'));
 		o.value('2', _('Required'));
 		o.modalonly = true;
+		/*
+			the protection wifi-scripts use without ieee80211w: required for
+			SAE, OWE and the WPA3-EAP modes, optional for the mixed modes
+		*/
 		o.defaults = {
-			'2': [{ encryption: 'sae' }, { encryption: 'owe' }, { encryption: 'wpa3' }, { encryption: 'wpa3-mixed' }],
-			'1': [{ encryption: 'sae-mixed' }],
+			'2': [{ encryption: 'sae' }, { encryption: 'owe' }, { encryption: 'wpa3' }, { encryption: 'wpa3-192' }],
+			'1': [{ encryption: 'sae-mixed' }, { encryption: 'wpa3-mixed' }],
 			'': []
 		};
 
@@ -487,11 +737,6 @@ return view.extend({
 		/*
 			modal travelmate tab
 		*/
-		var mac, mac_array = [];
-		if (result[0] && result[0].code === 0) {
-			mac_array = result[0].stdout.trim().split('\n');
-		}
-
 		o = s.taboption('travelmate', form.Value, '_ssid', _('SSID'));
 		o.modalonly = true;
 		o.uciconfig = 'travelmate';
@@ -500,7 +745,7 @@ return view.extend({
 		o.rmempty = false;
 		o.readonly = true;
 		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'ssid');
+			return handleSectionsVal('get', section_id, 'ssid') ?? uci.get('wireless', section_id, 'ssid');
 		}
 
 		o = s.taboption('travelmate', form.Value, '_bssid', _('BSSID'));
@@ -511,29 +756,7 @@ return view.extend({
 		o.rmempty = true;
 		o.readonly = true;
 		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'bssid');
-		}
-
-		o = s.taboption('travelmate', form.Value, '_con_start', _('Connection Start'));
-		o.modalonly = true;
-		o.uciconfig = 'travelmate';
-		o.ucisection = 'uplink';
-		o.ucioption = 'con_start';
-		o.rmempty = true;
-		o.readonly = true;
-		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'con_start');
-		}
-
-		o = s.taboption('travelmate', form.Value, '_con_end', _('Connection End'));
-		o.modalonly = true;
-		o.uciconfig = 'travelmate';
-		o.ucisection = 'uplink';
-		o.ucioption = 'con_end';
-		o.rmempty = true;
-		o.readonly = true;
-		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'con_end');
+			return handleSectionsVal('get', section_id, 'bssid') ?? uci.get('wireless', section_id, 'bssid');
 		}
 
 		o = s.taboption('travelmate', form.Flag, '_opensta', _('Auto Added Open Uplink'),
@@ -547,20 +770,22 @@ return view.extend({
 			return handleSectionsVal('get', section_id, 'opensta');
 		}
 		o.write = function (section_id, value) {
+			count = +uci.get('travelmate', 'global', 'trm_autoaddcnt') || 0;
+			count++;
+			uci.set('travelmate', 'global', 'trm_autoaddcnt', count);
 			return handleSectionsVal('set', section_id, 'opensta', value);
 		}
 		o.remove = function (section_id, value) {
+			count = +uci.get('travelmate', 'global', 'trm_autoaddcnt') || 0;
+			if (count > 0) {
+				count--;
+				uci.set('travelmate', 'global', 'trm_autoaddcnt', count);
+			}
 			return handleSectionsVal('set', section_id, 'opensta', value);
 		}
 
 		o = s.taboption('travelmate', form.Value, '_macaddr', _('MAC Address'),
 			_('Use the specified MAC address for this uplink.'));
-		for (var i = 0; i < mac_array.length; i++) {
-			if (mac_array[i].match(/^\s+([0-9A-Fa-f]{2}[:]?){5}[0-9A-Fa-f]{2}/)) {
-				mac = mac_array[i].slice(4).trim();
-				o.value(mac);
-			}
-		}
 		o.modalonly = true;
 		o.uciconfig = 'travelmate';
 		o.ucisection = 'uplink';
@@ -578,44 +803,31 @@ return view.extend({
 			return handleSectionsVal('set', section_id, 'macaddr', value);
 		}
 
-		o = s.taboption('travelmate', form.Value, '_con_start_expiry', _('Connection Start Expiry'),
-			_('Automatically disable the uplink after <em>n</em> minutes, e.g. for timed connections.<br /> \
-			The default of \'0\' disables this feature.'));
+		o = s.taboption('travelmate', form.ListValue, '_revive', _('Revive Uplink'),
+			_('Re-enable this uplink after the selected number of run cycles if it has been disabled by the retry limit, or earlier once it is back in range. The number of revivals is limited by the global retry limit.'));
 		o.modalonly = true;
 		o.uciconfig = 'travelmate';
 		o.ucisection = 'uplink';
-		o.ucioption = 'con_start_expiry';
-		o.rmempty = false;
-		o.placeholder = '0';
+		o.ucioption = 'revive';
+		o.nocreate = false;
+		o.rmempty = true;
 		o.default = '0';
-		o.datatype = 'range(0,720)';
+		o.value('0', _('disabled'));
+		o.value('10', _('10 run cycles'));
+		o.value('30', _('30 run cycles'));
+		o.value('60', _('60 run cycles'));
 		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'con_start_expiry');
+			return handleSectionsVal('get', section_id, 'revive');
 		}
 		o.write = function (section_id, value) {
-			return handleSectionsVal('set', section_id, 'con_start_expiry', value);
+			return handleSectionsVal('set', section_id, 'revive', value);
 		}
-
-		o = s.taboption('travelmate', form.Value, '_con_end_expiry', _('Connection End Expiry'),
-			_('Automatically (re-)enable the uplink after <em>n</em> minutes, e.g. after failed login attempts.<br /> \
-			The default of \'0\' disables this feature.'));
-		o.modalonly = true;
-		o.uciconfig = 'travelmate';
-		o.ucisection = 'uplink';
-		o.ucioption = 'con_end_expiry';
-		o.rmempty = false;
-		o.placeholder = '0';
-		o.default = '0';
-		o.datatype = 'range(0,720)';
-		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'con_end_expiry');
-		}
-		o.write = function (section_id, value) {
-			return handleSectionsVal('set', section_id, 'con_end_expiry', value);
+		o.remove = function (section_id, value) {
+			return handleSectionsVal('set', section_id, 'revive', value);
 		}
 
 		o = s.taboption('travelmate', form.FileUpload, '_script', _('Auto Login Script'),
-			_('External script reference which will be called for automated captive portal logins.'));
+			_('External ucode script (/etc/travelmate/*.uc) which will be called for automated captive portal logins.'));
 		o.root_directory = '/etc/travelmate';
 		o.enable_remove = false;
 		o.enable_upload = false;
@@ -624,7 +836,7 @@ return view.extend({
 		o.ucisection = 'uplink';
 		o.ucioption = 'script';
 		o.renderWidget = function (section_id, option_index, cfgvalue) {
-			var browserEl = new ui.FileUpload((cfgvalue != null) ? cfgvalue : this.default, {
+			let browserEl = new ui.FileUpload((cfgvalue != null) ? cfgvalue : this.default, {
 				id: this.cbid(section_id),
 				name: this.cbid(section_id),
 				show_hidden: this.show_hidden,
@@ -637,7 +849,7 @@ return view.extend({
 				return ui.FileUpload.prototype.renderListing.apply(this, [
 					container, path,
 					list.filter(function (entry) {
-						return ((entry.type == 'directory') || (entry.type == 'file' && entry.name.match(/\.login$/)));
+						return ((entry.type == 'directory') || (entry.type == 'file' && entry.name.match(/\.uc$/)));
 					})
 				]);
 			};
@@ -671,6 +883,28 @@ return view.extend({
 			return handleSectionsVal('del', section_id, 'script_args');
 		}
 
+		const svc_allowed = L.toArray(uci.get('travelmate', 'global', 'trm_uplinkservices')).map((e) => e.split(':')[0]).filter((n) => n && n !== 'travelmate');
+		o = s.taboption('travelmate', form.MultiValue, '_uplink_services', _('Uplink Services'),
+			svc_allowed.length ?
+				_('Services to take down for a captive portal login on this uplink, brought up again afterwards.') :
+				_('No services available, list them first in the global travelmate settings (Uplink Services).'));
+		o.modalonly = true;
+		o.uciconfig = 'travelmate';
+		o.ucisection = 'uplink';
+		o.ucioption = 'uplink_services';
+		o.rmempty = true;
+		o.placeholder = _('none');
+		svc_allowed.forEach((n) => o.value(n));
+		o.cfgvalue = function (section_id) {
+			return L.toArray(handleSectionsVal('get', section_id, 'uplink_services'));
+		}
+		o.write = function (section_id, value) {
+			return handleSectionsVal('set', section_id, 'uplink_services', L.toArray(value));
+		}
+		o.remove = function (section_id) {
+			return handleSectionsVal('del', section_id, 'uplink_services');
+		}
+
 		/*
 			modal vpn tab
 		*/
@@ -691,22 +925,7 @@ return view.extend({
 			return handleSectionsVal('set', section_id, 'vpn', value);
 		}
 
-		o = s.taboption('vpn', form.ListValue, '_vpnservice', _('VPN Service'));
-		o.value('wireguard');
-		o.value('openvpn');
-		o.optional = true;
-		o.modalonly = true;
-		o.uciconfig = 'travelmate';
-		o.ucisection = 'uplink';
-		o.ucioption = 'vpnservice';
-		o.cfgvalue = function (section_id) {
-			return handleSectionsVal('get', section_id, 'vpnservice');
-		}
-		o.write = function (section_id, value) {
-			return handleSectionsVal('set', section_id, 'vpnservice', value);
-		}
-
-		o = s.taboption('vpn', widgets.NetworkSelect, '_vpniface', _('VPN Interface'), _('The logical vpn network interface like \'wg0\'.'));
+		o = s.taboption('vpn', widgets.NetworkSelect, '_vpniface', _('VPN Interface'), _('The logical vpn network interface like \'wg0\', the vpn service follows its protocol.'));
 		o.nocreate = true;
 		o.optional = true;
 		o.modalonly = true;
@@ -728,16 +947,16 @@ return view.extend({
 		s.addremove = false;
 		s.render = function () {
 			return network.getWifiDevices().then(L.bind(function (radios) {
-				var radio, ifname, btns = [];
-				for (var i = 0; i < radios.length; i++) {
+				let radio, ifname, btns = [];
+				for (let i = 0; i < radios.length; i++) {
 					radio = radios[i].sid;
 					if (radio) {
 						btns.push(E('button', {
 							'class': 'cbi-button cbi-button-apply',
+							'style': 'float:none;margin-right:.4em;',
 							'id': radio,
 							'click': ui.createHandlerFn(this, 'handleScan', radio)
-						}, [_('Scan on ' + radio + '...')]),
-							'\xa0')
+						}, [_('Scan on %s...').format(radio)]))
 					}
 				}
 				return E('div', { 'class': 'left', 'style': 'display:flex; flex-direction:column' }, E('div', { 'class': 'left', 'style': 'padding-top:5px; padding-bottom:5px' }, btns));
@@ -749,28 +968,24 @@ return view.extend({
 		*/
 		s.handleScan = function (radio) {
 			poll.stop();
-			var table = E('table', { 'class': 'table' }, [
-				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th col-1 middle left' }, _('Strength')),
-					E('th', { 'class': 'th col-1 middle left hide-xs' }, _('Channel')),
-					E('th', { 'class': 'th col-2 middle left' }, _('SSID')),
-					E('th', { 'class': 'th col-2 middle left' }, _('BSSID')),
-					E('th', { 'class': 'th col-3 middle left' }, _('Encryption')),
-					E('th', { 'class': 'th cbi-section-actions right' }, '\xa0')
-				])
+			const minQuality = parseInt(uci.get('travelmate', 'global', 'trm_minquality') || '35', 10);
+			const uplinks = configuredUplinks(iface);
+			let list = E('div', { 'class': 'trm-list' }, [
+				E('em', { 'class': 'spinning' }, _('Starting wireless scan on \'%s\'...').format(radio))
 			]);
-			cbi_update_table(table, [], E('em', { class: 'spinning' }, _('Starting wireless scan on \'' + radio + '\'...')));
 
-			var md = ui.showModal(_('Wireless Scan'), [
-				table,
+			let md = ui.showModal(_('Wireless Scan'), [
+				E('div', { 'id': 'trm-scan' }, [scanStyle(), list]),
 				E('div', { 'class': 'right' }, [
 					E('button', {
 						'class': 'btn',
+						'style': 'float:none;margin-right:.4em;',
 						'click': ui.hideModal
 					}, _('Dismiss')),
-					'\xa0',
 					E('button', {
 						'class': 'cbi-button cbi-button-positive important',
+						'id': 'scan-btn',
+						'disabled': 'disabled',
 						'click': L.bind(this.handleScan, this, radio)
 					}, _('Repeat Scan'))
 				])
@@ -779,107 +994,122 @@ return view.extend({
 			md.style.maxWidth = '90%';
 			md.style.maxHeight = 'none';
 
-			return L.resolveDefault(fs.exec('/etc/init.d/travelmate', ['scan', radio]), null)
+			return L.resolveDefault(fs.exec('/etc/init.d/travelmate', ['scan', radio]))
 				.then(L.bind(function () {
-					return L.resolveDefault(fs.read('/var/run/travelmate.scan'), '')
+					return L.resolveDefault(fs.read('/var/run/travelmate/travelmate.scan'), '')
 						.then(L.bind(function (res) {
-							var lines, strength, channel, encryption, tbl_encryption, bssid, ssid, tbl_ssid, rows = [];
-							if (res) {
-								lines = res.split('\n');
-								for (var i = 0; i < lines.length; i++) {
-									if (lines[i].match(/^\s+[0-9]/)) {
-										encryption = lines[i].slice(80).trim();
-										if (!encryption.includes('WEP')) {
-											strength = lines[i].slice(4, 7).trim();
-											channel = lines[i].slice(15, 18).trim();
-											bssid = lines[i].slice(60, 77).trim();
-											ssid = lines[i].slice(25, 59).trim();
-											if (ssid.startsWith('"')) {
-												ssid = ssid.slice(1, ssid.length - 1);
-												tbl_ssid = ssid;
-											}
-											else {
-												ssid = "hidden";
-												tbl_ssid = "<em>hidden</em>";
-											}
-											switch (encryption) {
-												case 'WPA3 PSK (SAE)':
-													encryption = 'sae';
-													tbl_encryption = 'WPA3 Pers. (SAE)';
-													break;
-												case 'mixed WPA2/WPA3 PSK/SAE (CCMP)':
-													encryption = 'sae-mixed';
-													tbl_encryption = 'WPA2/WPA3 Pers. (CCMP)';
-													break;
-												case 'WPA2 PSK (CCMP)':
-													encryption = 'psk2+ccmp';
-													tbl_encryption = 'WPA2 Pers. (CCMP)';
-													break;
-												case 'WPA2 PSK (TKIP)':
-													encryption = 'psk2+tkip';
-													tbl_encryption = 'WPA2 Pers. (TKIP)';
-													break;
-												case 'mixed WPA/WPA2 PSK (TKIP, CCMP)':
-													encryption = 'psk-mixed+ccmp';
-													tbl_encryption = 'WPA/WPA2 Pers. (CCMP)';
-													break;
-												case 'WPA PSK (CCMP)':
-													encryption = 'psk2+ccmp';
-													tbl_encryption = 'WPA Pers. (CCMP)';
-													break;
-												case 'WPA PSK (TKIP)':
-													encryption = 'psk2+tkip';
-													tbl_encryption = 'WPA Pers. (TKIP)';
-													break;
-												case 'WPA3 802.1X (CCMP)':
-													encryption = 'wpa3';
-													tbl_encryption = 'WPA3 Ent. (CCMP)';
-													break;
-												case 'mixed WPA2/WPA3 802.1X (CCMP)':
-													encryption = 'wpa3-mixed';
-													tbl_encryption = 'WPA2/WPA3 Ent. (CCMP)';
-													break;
-												case 'WPA2 802.1X':
-													encryption = 'wpa2';
-													tbl_encryption = 'WPA2 Ent.';
-													break;
-												case 'WPA2 802.1X (CCMP)':
-													encryption = 'wpa2+ccmp';
-													tbl_encryption = 'WPA2 Ent. (CCMP)';
-													break;
-												case 'WPA3 OWE (CCMP)':
-													encryption = 'owe';
-													tbl_encryption = 'WPA3 OWE (CCMP)';
-													break;
-												case 'none':
-													encryption = 'none';
-													tbl_encryption = 'none';
-													break;
-											}
-											rows.push([
-												strength,
-												channel,
-												tbl_ssid,
-												bssid,
-												tbl_encryption,
-												E('div', { 'class': 'right' }, E('button', {
-													'class': 'cbi-button cbi-button-action',
-													'click': ui.createHandlerFn(this, 'handleAdd', radio, iface, ssid, bssid, encryption)
-												}, _('Add Uplink...')))
-											]);
-										}
+							let scan = [], rows = [];
+
+							try {
+								scan = JSON.parse(res || '[]');
+							} catch (e) {
+								scan = [];
+							}
+
+							if (Array.isArray(scan) && scan.length) {
+								for (let i = 0; i < scan.length; i++) {
+									const r = scan[i];
+									const ssid = r.hidden ? '' : (r.ssid || '');
+									const bssid = r.bssid || '';
+									const channel = r.channel;
+									const strength = r.quality;
+									const wpa = r.wpa || [];
+									const auth = r.auth || [];
+									const tbl_ssid = r.hidden ? E('em', {}, [_('hidden')]) : ssid;
+
+									/*
+										WPA detection
+									*/
+									let hasWPA1 = wpa.includes(1);
+									let hasWPA2 = wpa.includes(2);
+									let hasWPA3 = wpa.includes(3);
+
+									/*
+										Auth detection
+									*/
+									let hasPSK = auth.some(a => a.includes("PSK"));
+									let hasSAE = auth.some(a => a.includes("SAE"));
+									let has8021x = auth.some(a => a.includes("802.1X"));
+									let hasOWE = auth.includes("OWE");
+									let hasSuiteB = auth.some(a => a.includes("SUITE-B"));
+									let resCipher = resolveCiphers(r.ciphers || []);
+									let suffix = cipherSuffix(r.ciphers || []);
+
+									/*
+										encryption classification
+									*/
+									let tbl_encryption = '';
+									let encryption = 'none';
+
+									if (!r.encrypted) {
+										tbl_encryption = _('Open');
+										encryption = 'none';
+									} else if (hasOWE) {
+										tbl_encryption = `WPA3 OWE (${resCipher.name})`;
+										encryption = 'owe';
+									} else if (hasSuiteB) {
+										tbl_encryption = `WPA3 Enterprise (${resCipher.name})`;
+										encryption = 'wpa3';
+									} else if (hasWPA2 && hasWPA3 && hasPSK && !has8021x) {
+										tbl_encryption = `Mixed WPA2/WPA3 PSK (${resCipher.name})`;
+										encryption = 'sae-mixed';
+									} else if (hasWPA2 && hasWPA3 && has8021x) {
+										tbl_encryption = `Mixed WPA2/WPA3 802.1X (${resCipher.name})`;
+										encryption = 'wpa3-mixed';
+									} else if (hasWPA3 && hasSAE && !has8021x) {
+										tbl_encryption = `WPA3 PSK (SAE)`;
+										encryption = 'sae';
+									} else if (hasWPA3 && has8021x) {
+										tbl_encryption = `WPA3 802.1X (${resCipher.name})`;
+										encryption = 'wpa3';
+									} else if (hasWPA1 && hasWPA2 && has8021x) {
+										tbl_encryption = `Mixed WPA/WPA2 802.1X (${resCipher.name})`;
+										encryption = 'wpa-mixed' + suffix;
+									} else if (hasWPA2 && has8021x) {
+										tbl_encryption = `WPA2 802.1X (${resCipher.name})`;
+										encryption = 'wpa2' + suffix;
+									} else if (hasWPA1 && has8021x) {
+										tbl_encryption = `WPA 802.1X (${resCipher.name})`;
+										encryption = 'wpa' + suffix;
+									} else if (hasWPA1 && hasWPA2 && hasPSK) {
+										tbl_encryption = `Mixed WPA/WPA2 PSK (${resCipher.name})`;
+										encryption = 'psk-mixed' + suffix;
+									} else if (hasWPA2 && hasPSK) {
+										tbl_encryption = `WPA2 PSK (${resCipher.name})`;
+										encryption = 'psk2' + suffix;
+									} else if (hasWPA1 && hasPSK) {
+										tbl_encryption = `WPA PSK (${resCipher.name})`;
+										encryption = 'psk' + suffix;
+									} else {
+										tbl_encryption = _('unknown');
+										encryption = 'none';
 									}
+
+									/*
+										push result card into the list
+									*/
+									const known = isConfigured(uplinks, radio, ssid, bssid);
+									const unsupported = r.encrypted && encryption === 'none';
+									const action = known
+										? E('span', { 'class': 'trm-known' }, [_('Configured')])
+										: unsupported
+											? E('span', { 'class': 'trm-known' }, [_('Unsupported')])
+											: E('button', {
+												'class': 'cbi-button cbi-button-action',
+												'click': ui.createHandlerFn(this, 'handleAdd', radio, iface, ssid, bssid, encryption)
+											}, _('Add Uplink...'));
+									rows.push(scanCard(parseInt(strength, 10), minQuality, tbl_ssid, channel, bssid, tbl_encryption, !r.encrypted, action));
 								}
+							} else {
+								rows.push(E('div', { 'class': 'trm-empty' }, [_('Empty resultset')]));
 							}
-							else {
-								rows.push([
-									'Empty resultset'
-								]);
-							}
-							cbi_update_table(table, rows);
+
+							dom.content(list, rows);
+							document.getElementById('scan-btn').disabled = false;
 							poll.start();
 						}, this));
 				}, this));
+
 		};
 
 		/*
@@ -906,11 +1136,10 @@ return view.extend({
 			o2.default = iface;
 			o2.readonly = true;
 
-			if (ssid === "hidden") {
+			if (ssid === "") {
 				o2 = s2.option(form.Value, 'ssid', _('SSID (hidden)'));
 				o2.placeholder = 'hidden SSID';
-			}
-			else {
+			} else {
 				o2 = s2.option(form.Value, 'ssid', _('SSID'));
 				o2.default = ssid;
 			}
@@ -918,10 +1147,9 @@ return view.extend({
 			o2.rmempty = false;
 
 			o2 = s2.option(form.Flag, 'ignore_bssid', _('Ignore BSSID'));
-			if (ssid === "hidden") {
+			if (ssid === '') {
 				o2.default = '0';
-			}
-			else {
+			} else {
 				o2.default = '1';
 			}
 
@@ -932,38 +1160,19 @@ return view.extend({
 			o2.default = bssid;
 
 			o2 = s2.option(form.ListValue, 'encryption', _('Encryption'));
-			o2.value('sae', _('WPA3 Pers. (SAE)'));
-			o2.value('sae-mixed', _('WPA2/WPA3 Pers. (CCMP)'));
-			o2.value('psk2', _('WPA2 Pers.'));
-			o2.value('psk2+ccmp', _('WPA2 Pers. (CCMP)'));
-			o2.value('psk2+tkip', _('WPA2 Pers. (TKIP)'));
-			o2.value('psk', _('WPA Pers.'));
-			o2.value('psk+ccmp', _('WPA Pers. (CCMP)'));
-			o2.value('psk+tkip', _('WPA Pers. (TKIP)'));
-			o2.value('psk-mixed+ccmp', _('WPA/WPA2 Pers. (CCMP)'));
-			o2.value('psk-mixed+tkip', _('WPA/WPA2 Pers. (TKIP)'));
-			o2.value('wpa3', _('WPA3 Ent.'));
-			o2.value('wpa3-mixed', _('WPA2/WPA3 Ent.'));
-			o2.value('wpa2', _('WPA2 Ent.'));
-			o2.value('wpa2+ccmp', _('WPA2 Ent. (CCMP)'));
-			o2.value('wpa2+tkip', _('WPA2 Ent. (TKIP)'));
-			o2.value('wpa+ccmp', _('WPA Ent. (CCMP)'));
-			o2.value('wpa+tkip', _('WPA Ent. (TKIP)'));
-			o2.value('wpa-mixed+ccmp', _('WPA/WPA2 Ent. (CCMP)'));
-			o2.value('wpa-mixed+tkip', _('WPA/WPA2 Ent. (TKIP)'));
-			o2.value('owe', _('WPA3 OWE (CCMP)'));
-			o2.value('none', _('none'));
+			encryptionValues(o2);
+			encryptionValue(o2, encryption);
 			o2.default = encryption;
 
 			o2 = s2.option(form.Value, 'key', _('Password'));
 			o2.depends({ encryption: 'sae', '!contains': true });
 			o2.depends({ encryption: 'psk', '!contains': true });
 			o2.datatype = 'wpakey';
+			o2.rmempty = false;
 			o2.password = true;
 
 			o2 = s2.option(form.Value, 'password', _('Password'));
 			o2.depends({ encryption: 'wpa', '!contains': true });
-			o2.datatype = 'wpakey';
 			o2.password = true;
 
 			o2 = s2.option(form.ListValue, 'eap_type', _('EAP-Method'));
@@ -986,14 +1195,20 @@ return view.extend({
 			o2.value('EAP-TLS', _('EAP-TLS'));
 			o2.value('auth=PAP', _('auth=PAP'));
 			o2.value('auth=MSCHAPV2', _('auth=MSCHAPV2'));
-			o2.default = 'EAP-MSCHAPV2';
+			/*
+				the phase 2 of wifi-scripts without auth: EAP-MSCHAPv2 for PEAP
+				and FAST, which only tunnel EAP methods, MSCHAPv2 for TTLS
+			*/
+			o2.defaults = {
+				'MSCHAPV2': [{ eap_type: 'ttls' }],
+				'EAP-MSCHAPV2': []
+			};
 
 			o2 = s2.option(form.Value, 'identity', _('Identity'));
 			o2.depends({ encryption: 'wpa', '!contains': true });
 
 			o2 = s2.option(form.Value, 'anonymous_identity', _('Anonymous Identity'));
 			o2.depends({ encryption: 'wpa', '!contains': true });
-			o2.rmempty = true;
 
 			o2 = s2.option(form.ListValue, 'ieee80211w', _('Mgmt. Frame Protection'));
 			o2.depends({ encryption: 'sae', '!contains': true });
@@ -1003,9 +1218,13 @@ return view.extend({
 			o2.value('', _('Disabled'));
 			o2.value('1', _('Optional'));
 			o2.value('2', _('Required'));
+			/*
+				the protection wifi-scripts use without ieee80211w: required for
+				SAE, OWE and the WPA3-EAP modes, optional for the mixed modes
+			*/
 			o2.defaults = {
-				'2': [{ encryption: 'sae' }, { encryption: 'owe' }, { encryption: 'wpa3' }, { encryption: 'wpa3-mixed' }],
-				'1': [{ encryption: 'sae-mixed' }],
+				'2': [{ encryption: 'sae' }, { encryption: 'owe' }, { encryption: 'wpa3' }, { encryption: 'wpa3-192' }],
+				'1': [{ encryption: 'sae-mixed' }, { encryption: 'wpa3-mixed' }],
 				'': []
 			};
 
@@ -1013,7 +1232,7 @@ return view.extend({
 			o2.depends({ encryption: 'wpa', '!contains': true });
 			o2.enabled = '1';
 			o2.disabled = '0';
-			o2.default = o.disabled;
+			o2.default = o2.disabled;
 
 			o2 = s2.option(form.Value, 'ca_cert', _('Path to CA-Certificate'));
 			o2.depends({ encryption: 'wpa', '!contains': true });
@@ -1034,14 +1253,14 @@ return view.extend({
 			o2.rmempty = true;
 
 			return m2.render().then(L.bind(function (elements) {
-				ui.showModal(_('Add Uplink %q').replace(/%q/, '"%h"'.format(ssid)), [
+				ui.showModal(_('Add Uplink "%h"').format(ssid || 'hidden'), [
 					elements,
 					E('div', { 'class': 'right' }, [
 						E('button', {
 							'class': 'btn',
+							'style': 'float:none;margin-right:.4em;',
 							'click': ui.hideModal
 						}, _('Dismiss')),
-						'\xa0',
 						E('button', {
 							'class': 'cbi-button cbi-button-positive important',
 							'click': ui.createHandlerFn(this, 'handleCommit', m2)
@@ -1055,43 +1274,70 @@ return view.extend({
 			save new uplink
 		*/
 		s.handleCommit = function (map, ev) {
-			var w_sections = uci.sections('wireless', 'wifi-iface'),
-				device = L.toArray(map.lookupOption('device', '_add_trm'))[0].formvalue('_add_trm'),
-				network = L.toArray(map.lookupOption('network', '_add_trm'))[0].formvalue('_add_trm'),
-				ssid = L.toArray(map.lookupOption('ssid', '_add_trm'))[0].formvalue('_add_trm'),
-				ignore_bssid = L.toArray(map.lookupOption('ignore_bssid', '_add_trm'))[0].formvalue('_add_trm'),
-				bssid = L.toArray(map.lookupOption('bssid', '_add_trm'))[0].formvalue('_add_trm'),
-				encryption = L.toArray(map.lookupOption('encryption', '_add_trm'))[0].formvalue('_add_trm');
-			if (encryption.includes('wpa')) {
-				var eap_type = L.toArray(map.lookupOption('eap_type', '_add_trm'))[0].formvalue('_add_trm'),
-					auth = L.toArray(map.lookupOption('auth', '_add_trm'))[0].formvalue('_add_trm'),
-					identity = L.toArray(map.lookupOption('identity', '_add_trm'))[0].formvalue('_add_trm'),
-					anonymous_identity = L.toArray(map.lookupOption('anonymous_identity', '_add_trm'))[0].formvalue('_add_trm'),
-					password = L.toArray(map.lookupOption('password', '_add_trm'))[0].formvalue('_add_trm'),
-					ca_cert_usesystem = L.toArray(map.lookupOption('ca_cert_usesystem', '_add_trm'))[0].formvalue('_add_trm'),
-					ca_cert = L.toArray(map.lookupOption('ca_cert', '_add_trm'))[0].formvalue('_add_trm'),
-					ieee80211w = L.toArray(map.lookupOption('ieee80211w', '_add_trm'))[0].formvalue('_add_trm');
-				if (eap_type.includes('tls')) {
-					var client_cert = L.toArray(map.lookupOption('client_cert', '_add_trm'))[0].formvalue('_add_trm'),
-						priv_key = L.toArray(map.lookupOption('priv_key', '_add_trm'))[0].formvalue('_add_trm'),
-						priv_key_pwd = L.toArray(map.lookupOption('priv_key_pwd', '_add_trm'))[0].formvalue('_add_trm');
+			const w_sections = uci.sections('wireless', 'wifi-iface');
+			const option = (name) => L.toArray(map.lookupOption(name, '_add_trm'))[0];
+			const value = (name) => option(name).formvalue('_add_trm');
+
+			/*
+				the dialog is not saved through the map, so check the visible
+				fields here, an invalid one is marked and the dialog stays open
+			*/
+			let valid = true;
+			map.children[0].children.forEach(function (opt) {
+				if (opt.isActive('_add_trm')) {
+					opt.triggerValidation('_add_trm');
+					if (!opt.isValid('_add_trm')) {
+						valid = false;
+					}
 				}
-			} else {
-				var password = L.toArray(map.lookupOption('key', '_add_trm'))[0].formvalue('_add_trm');
+			});
+			if (!valid) {
+				return;
 			}
-			if (!ssid || ((encryption.includes('psk') || encryption.includes('wpa') || encryption.includes('sae')) && !password)) {
-				if (!ssid) {
-					ui.addNotification(null, E('p', 'Empty SSID, the uplink station could not be saved.'), 'error');
+
+			const device = value('device');
+			const network = value('network');
+			const ssid = value('ssid');
+			const ignore_bssid = value('ignore_bssid');
+			const bssid = value('bssid');
+			const encryption = value('encryption');
+			const ieee80211w = (encryption !== 'none') ? value('ieee80211w') : null;
+
+			let password = null;
+			let eap_type, auth, identity, anonymous_identity, ca_cert_usesystem, ca_cert;
+			let client_cert, priv_key, priv_key_pwd;
+
+			if (encryption.includes('wpa')) {
+				eap_type = value('eap_type');
+				auth = value('auth');
+				identity = value('identity');
+				anonymous_identity = value('anonymous_identity');
+				password = value('password');
+				ca_cert_usesystem = value('ca_cert_usesystem');
+				ca_cert = value('ca_cert');
+
+				if (eap_type === 'tls') {
+					client_cert = value('client_cert');
+					priv_key = value('priv_key');
+					priv_key_pwd = value('priv_key_pwd');
 				}
-				else {
-					ui.addNotification(null, E('p', 'Empty Password, the uplink station could not be saved.'), 'error');
+			}
+			else {
+				password = value('key');
+			}
+			/* EAP-TLS authenticates with the client certificate, no password needed */
+			if (!ssid || ((encryption.includes('psk') || encryption.includes('sae') || (encryption.includes('wpa') && eap_type !== 'tls')) && !password)) {
+				if (!ssid) {
+					ui.addNotification(null, E('p', _('Empty SSID, the uplink station could not be saved.')), 'error');
+				} else {
+					ui.addNotification(null, E('p', _('Empty Password, the uplink station could not be saved.')), 'error');
 				}
 				return ui.hideModal();
 			}
-			for (var i = 0; i < w_sections.length; i++) {
+			for (let i = 0; i < w_sections.length; i++) {
 				if (w_sections[i].device === device && w_sections[i].ssid === ssid) {
-					if (ignore_bssid === '1' || (ignore_bssid === '0' && w_sections[i].bssid === bssid)) {
-						ui.addNotification(null, E('p', 'Duplicate wireless entry, the uplink station could not be saved.'), 'error');
+					if (ignore_bssid === '1' || (ignore_bssid === '0' && normBssid(w_sections[i].bssid) === normBssid(bssid))) {
+						ui.addNotification(null, E('p', _('Duplicate wireless entry, the uplink station could not be saved.')), 'error');
 						return ui.hideModal();
 					}
 				}
@@ -1112,15 +1358,23 @@ return view.extend({
 			}
 			uci.set('wireless', new_sid, 'encryption', encryption);
 			if (encryption.includes('wpa')) {
+				/*
+					store no EAP setting equal to its default, which is what
+					wifi-scripts use without it, apart from the EAP method,
+					which has none there
+				*/
 				uci.set('wireless', new_sid, 'eap_type', eap_type);
-				uci.set('wireless', new_sid, 'auth', auth);
+				if (auth !== option('auth').default) {
+					uci.set('wireless', new_sid, 'auth', auth);
+				}
 				uci.set('wireless', new_sid, 'identity', identity);
 				uci.set('wireless', new_sid, 'anonymous_identity', anonymous_identity);
 				uci.set('wireless', new_sid, 'password', password);
-				uci.set('wireless', new_sid, 'ca_cert_usesystem', ca_cert_usesystem);
+				if (ca_cert_usesystem !== option('ca_cert_usesystem').default) {
+					uci.set('wireless', new_sid, 'ca_cert_usesystem', ca_cert_usesystem);
+				}
 				uci.set('wireless', new_sid, 'ca_cert', ca_cert);
-				uci.set('wireless', new_sid, 'ieee80211w', ieee80211w);
-				if (eap_type.includes('tls')) {
+				if (eap_type === 'tls') {
 					uci.set('wireless', new_sid, 'client_cert', client_cert);
 					uci.set('wireless', new_sid, 'priv_key', priv_key);
 					uci.set('wireless', new_sid, 'priv_key_pwd', priv_key_pwd);
@@ -1128,16 +1382,26 @@ return view.extend({
 			} else {
 				uci.set('wireless', new_sid, 'key', password);
 			}
+			/* likewise no frame protection equal to its default */
+			if (ieee80211w !== option('ieee80211w').default) {
+				uci.set('wireless', new_sid, 'ieee80211w', ieee80211w);
+			}
 			uci.set('wireless', new_sid, 'disabled', '1');
 			handleSectionsAdd(network);
 			uci.save()
 				.then(L.bind(this.map.load, this.map))
 				.then(L.bind(this.map.reset, this.map))
 				.then(function () {
-					var row = document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(new_sid));
-					row.setAttribute('style', 'opacity: 0.5; color: #4a4 !important;');
+					let row = document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(new_sid));
+					if (row) {
+						row.setAttribute('style', 'opacity: 0.5; color: #4a4 !important;');
+					}
 				})
 				.then(ui.hideModal)
+				.catch(function (err) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', [_('Saving the new uplink failed: %s').format(err)]), 'error');
+				});
 		};
 		return m.render();
 	},

@@ -1,6 +1,6 @@
 --
 local NXFS = require "nixio.fs"
-local SYS  = require "luci.sys"
+local SYS = require "luci.sys"
 local HTTP = require "luci.http"
 
 m = Map("openclash", translate("Server Logs"))
@@ -16,7 +16,6 @@ log.template="openclash/log"
 log.description = translate("")
 log.rows = 29
 
-m:append(Template("openclash/toolbar_show"))
 m:append(Template("openclash/config_editor"))
 
 return m

@@ -4,14 +4,14 @@
 . /lib/functions.sh
 . /usr/share/libubox/jshn.sh
 
-# the script will be excuted when `argon.@global[0].bing_background == '1'`
-# defaults to 'bing' to be compatible with old config
+# Default to Bing for the legacy bing_background configuration.
 WEB_PIC_SRC="$(uci -q get argon.@global[0].online_wallpaper || echo 'bing')"
 
-# For now, the next two variables are used for wallhaven.cc with specified Tag ID
-# API_KEY if user has an account with wallhaven and want to use their apikey to allow for more images
 # EXACT_RESO is used for exact resolution by default, if not use 'atleast' instead of 'resolutions'
-API_KEY="$(uci -q get argon.@global[0].use_api_key)"
+case "$WEB_PIC_SRC" in
+	unsplash|unsplash_*) API_KEY="$(uci -q get 'argon.@global[0].unsplash_api_key')" ;;
+	wallhaven_*) API_KEY="$(uci -q get 'argon.@global[0].wallhaven_api_key')" ;;
+esac
 EXACT_RESO="$(uci -q get argon.@global[0].use_exact_resolution || echo '1')"
 
 CACHE="/var/run/argon_${WEB_PIC_SRC}.url"
@@ -20,34 +20,30 @@ WRLOCK="/var/lock/argon_${WEB_PIC_SRC}.lock"
 fetch_pic_url() {
 	case "$WEB_PIC_SRC" in
 	bing)
-		local picpath="$(wget -T3 -qO- \
-			"https://www.bing.com/HPImageArchive.aspx?format=js&n=1" |
-			jsonfilter -qe '@.images[0].url' |
-			sed 's/1920x1080/UHD/g')"
-		[ -n "${picpath}" ] && echo "//www.bing.com${picpath}"
+		local host picpath
+		for host in www.bing.com cn.bing.com; do
+			picpath="$(wget -T3 -qO- "https://${host}/HPImageArchive.aspx?format=js&n=1" |
+				jsonfilter -qe '@.images[0].url')"
+			case "$picpath" in
+				/th\?id=*)
+					printf 'https://%s%s\n' "$host" "$picpath"
+					return
+					;;
+			esac
+		done
 		;;
 	ghser)
 		echo "https://api.vvhan.com/api/wallpaper/acg"
 		;;
 	unsplash)
-		if [ -z "$API_KEY" ]; then
-			local pic_id="$(wget -T3 --spider \
-				"https://source.unsplash.com/1920x1080/daily?wallpapers" 2>&1 |
-				grep -Eo "photo-\w+-\w+" | head -n1)"
-			[ -n "${pic_id}" ] && echo "https://images.unsplash.com/${pic_id}?fm=jpg&fit=crop&w=1920&h=1080"
-		else
+		if [ -n "$API_KEY" ]; then
 			wget -T3 -qO- "https://api.unsplash.com/photos/random?client_id=${API_KEY}" |
 				jsonfilter -qe '@["urls"]["regular"]'
 		fi
 		;;
 	unsplash_*)
 		local collection_id="${WEB_PIC_SRC#unsplash_}"
-		if [ -z "$API_KEY" ]; then
-			local pic_id="$(wget -T3 --spider \
-				"https://source.unsplash.com/collection/${collection_id}/1920x1080" 2>&1 |
-				grep -Eo "photo-\w+-\w+" | head -n1)"
-			[ -n "${pic_id}" ] && echo "https://images.unsplash.com/${pic_id}?fm=jpg&fit=crop&w=1920&h=1080"
-		else
+		if [ -n "$API_KEY" ]; then
 			wget -T3 -qO- \
 				"https://api.unsplash.com/photos/random?client_id=${API_KEY}&collections=${collection_id}" |
 				jsonfilter -qe '@["urls"]["regular"]'
@@ -70,62 +66,79 @@ fetch_pic_url() {
 	esac
 }
 
-try_update() {
-	local lock="$WRLOCK"
-	exec 200>"$lock"
-
-	if flock -n 200 >"/dev/null" 2>&1; then
-		local picurl="$(fetch_pic_url)"
-		if [ -n "$picurl" ]; then
-			echo "$picurl" | tee "$CACHE"
-		else
-			if [ -s "$CACHE" ]; then
-				cat "$CACHE"
-			else
-				touch "$CACHE"
-			fi
-		fi
-		flock -u 200 >"/dev/null" 2>&1
-	elif [ -s "$CACHE" ]; then
-		cat "$CACHE"
-	fi
+recent() {
+	[ -f "$1" ] || return 1
+	local modified
+	modified="$(date -r "$1" '+%s' 2>/dev/null)" || return 1
+	[ "$(($(date '+%s') - modified))" -le "$2" ]
 }
+
+cache_current() {
+	local ttl=120
+	[ ! -s "$CACHE" ] || ttl=43200
+	recent "$CACHE" "$ttl"
+}
+
+refresh_cache() (
+	exec 9>"$WRLOCK" || exit 1
+	flock -n 9 || exit 0
+	# Another request may have populated the cache before we acquired the lock.
+	cache_current && exit 0
+
+	local picurl
+	picurl="$(fetch_pic_url)"
+	if [ -n "$picurl" ]; then
+		# Warm Wallhaven images before publishing their URL.
+		case "$WEB_PIC_SRC" in
+			wallhaven*) wget -T3 -qO- "$picurl" > /dev/null ;;
+		esac
+		printf '%s\n' "$picurl" > "$CACHE.tmp" || exit 1
+	else
+		# Stop serving the stale URL once the refresh has failed.
+		: > "$CACHE.tmp" || exit 1
+	fi
+	mv -f "$CACHE.tmp" "$CACHE"
+)
 
 case "$1" in
 "list")
 	json_init
 	json_add_object "get_url"
 	json_close_object
+	json_add_object "get_cached_url"
+	json_close_object
 	json_dump
 	json_cleanup
 	;;
 "call")
 	case "$2" in
-	"get_url")
+	"get_url"|"get_cached_url")
 		read -r input
-		if [ -f "$CACHE" ]; then
-			idle_t="$(($(date '+%s') - $(date -r "$CACHE" '+%s' 2>/dev/null || echo '0')))"
-			if [ -s "$CACHE" ]; then
-				if [ "$idle_t" -le "43200" ]; then
-					json_init
-					json_add_string "url" "$(cat "$CACHE")"
-					json_dump
-					json_cleanup
-					return 0
-				fi
+		case "$WEB_PIC_SRC" in
+		unsplash|unsplash_*)
+			if [ -z "$API_KEY" ]; then
+				json_init
+				json_add_string "url" ""
+				json_dump
+				json_cleanup
+				exit 0
+			fi
+			;;
+		esac
+		if ! cache_current; then
+			if [ "$2" = get_cached_url ]; then
+				# rpcd must be able to collect this reply while the worker is downloading.
+				(trap '' HUP; refresh_cache) </dev/null >/dev/null 2>&1 &
 			else
-				if [ "$idle_t" -le 120 ]; then
-					echo '{ "url": "" }'
-					return 1
-				fi
+				refresh_cache
 			fi
 		fi
 
 		json_init
-		json_add_string "url" "$(try_update)"
+		json_add_string "url" "$(cat "$CACHE" 2>/dev/null)"
 		json_dump
 		json_cleanup
-		return 0
+		exit 0
 		;;
 	esac
 	;;

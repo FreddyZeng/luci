@@ -2,6 +2,7 @@
 'require baseclass';
 'require rpc';
 'require network';
+'require view.dashboard.lib.charts as charts';
 
 var callLuciDHCPLeases = rpc.declare({
 	object: 'luci-rpc',
@@ -14,132 +15,105 @@ return baseclass.extend({
 
 	params: {},
 
+	widgets: [
+		{ id: 'dhcp', slot: 'cards', title: _('DHCP Devices'), order: 50, hidden: true },
+		{ id: 'dhcp', slot: 'tabs', title: _('DHCP Devices'), order: 40 }
+	],
+
+	available() {
+		return L.hasSystemFeature('dnsmasq') || L.hasSystemFeature('odhcpd');
+	},
+
 	load() {
 		return Promise.all([
 			callLuciDHCPLeases(),
-			network.getDevices()
 		]);
 	},
 
-	renderHtml() {
+	renderKpi() {
+		const lan = this.params.lan;
+		const count = lan.devices.length;
 
-		const container_wapper = E('div', { 'class': 'router-status-lan dashboard-bg box-s1' });
-		const container_box = E('div', { 'class': 'lan-info devices-list' });
-		container_box.appendChild(E('div', { 'class': 'title'}, [
-			E('img', {
-				'src': L.resource('view/dashboard/icons/devices.svg'),
-				'width': 55,
-				'title': this.title,
-				'class': 'middle svgmonotone'
-			}),
-			E('h3', this.title)
-		]));
-
-		const container_devices = E('table', { 'class': 'table assoclist devices-info' }, [
-			E('tr', { 'class': 'tr dashboard-bg' }, [
-				E('th', { 'class': 'th nowrap' }, _('Hostname')),
-				E('th', { 'class': 'th' }, _('IP Address')),
-				E('th', { 'class': 'th' }, _('MAC')),
-			])
-		]);
-
-		for(let idx in this.params.lan.devices) {
-			const device = this.params.lan.devices[idx];
-
-			container_devices.appendChild(E('tr', { 'class': 'tr cbi-rowstyle-1'}, [
-
-				E('td', { 'class': 'td device-info'}, [
-					E('p', {}, [
-						E('span', { 'class': 'd-inline-block'}, [ device.hostname ]),
-					]),
-				]),
-
-				E('td', { 'class': 'td device-info'}, [
-					E('p', {}, [
-						E('span', { 'class': 'd-inline-block'}, [ device.ipv4 ]),
-					]),
-				]),
-
-				E('td', { 'class': 'td device-info'}, [
-					E('p', {}, [
-						E('span', { 'class': 'd-inline-block'}, [ device.macaddr ]),
-					]),
-				])
-			]));
-		}
-
-		container_box.appendChild(container_devices);
-		container_wapper.appendChild(container_box);
-
-		return container_wapper;
-	},
-
-	renderUpdateData(data, leases) {
-
-		for(let item in data) {
-			if (/lan|br-lan/ig.test(data[item].ifname) && (typeof data[item].dev == 'object' && !data[item].dev.wireless)) {
-				const lan_device = data[item];
-				const ipv4addr = lan_device.dev.ipaddrs.toString().split('/');
-
-				this.params.lan.ipv4 = ipv4addr[0] || '?';
-				this.params.lan.ipv6 = ipv4addr[0] || '?';
-				this.params.lan.macaddr = lan_device.dev.macaddr || '00:00:00:00:00:00';
-				this.params.lan.rx_bytes = lan_device.dev.stats.rx_bytes ? '%.2mB'.format(lan_device.dev.stats.rx_bytes)  : '-';
-				this.params.lan.tx_bytes = lan_device.dev.stats.tx_bytes ? '%.2mB'.format(lan_device.dev.stats.tx_bytes)  : '-';
-			}
-		}
-
-		const devices = [];
-		leases.map(lease => {
-			devices[lease.expires] = {
-				hostname: lease.hostname || '?',
-				ipv4: lease.ipaddr || '-',
-				macaddr: lease.macaddr || '00:00:00:00:00:00',
-			};
+		return charts.kpi({
+			icon: 'devices',
+			title: this.title,
+			value: [ String(count) ],
+			sub: count ? [
+				lan.leases4 ? N_(lan.leases4, '%d DHCPv4 lease', '%d DHCPv4 leases').format(lan.leases4) : null,
+				lan.leases6 ? N_(lan.leases6, '%d DHCPv6 lease', '%d DHCPv6 leases').format(lan.leases6) : null
+			] : [ _('No active leases') ],
+			stacked: true
 		});
-		this.params.lan.devices = devices;
 	},
 
-	renderLeases(data) {
+	renderTable() {
+		return charts.table({
+			id: 'dashboard-lan-table',
+			head: [ _('Hostname'), _('IP Address'), _('MAC') ],
+			rows: this.params.lan.devices.map(device => [
+				device.hostname,
+				device.addresses.length
+					? E('div', { 'class': 'dashboard-client-addresses' }, device.addresses.map(address => E('div', {}, [ address ])))
+					: '-',
+				device.macaddr
+			]),
+			emptyText: _('No active leases'),
+			foot: [ _('Total'), String(this.params.lan.devices.length) ]
+		});
+	},
 
-		const leases = Array.isArray(data[0].dhcp_leases) ? data[0].dhcp_leases : [];
+	/*
+	 * One row per device: DHCPv6 leases are merged with the DHCPv4 leases
+	 * of the same MAC address (rpcd derives it from DUID-LL/-LLT DUIDs),
+	 * other DHCPv6 leases get a row of their own per DUID.
+	 */
+	renderUpdateData(leases4, leases6) {
+		const devices = new Map();
+		const device = (key, macaddr) => {
+			if (!devices.has(key))
+				devices.set(key, { hostname: null, addresses: [], macaddr: macaddr ?? '-' });
 
-		this.params.lan = {
-			ipv4: {
-				title:  _('IPv4'),
-				value: '?'
-			},
-
-			macaddr: {
-				title: _('Mac'),
-				value: '00:00:00:00:00:00'
-			},
-
-			rx_bytes: {
-				title: _('Upload'),
-				value: '-'
-			},
-
-			tx_bytes: {
-				title: _('Download'),
-				value: '-'
-			},
-
-			devices: {
-				title: _('Devices'),
-				value: []
-			}
+			return devices.get(key);
+		};
+		const addAddress = (dev, address) => {
+			if (address && !dev.addresses.includes(address))
+				dev.addresses.push(address);
 		};
 
-		this.renderUpdateData(data[1], leases);
+		for (const lease of leases4) {
+			const dev = device(lease.macaddr ?? `ipv4:${lease.ipaddr}`, lease.macaddr);
 
-		return this.renderHtml();
+			dev.hostname = dev.hostname ?? lease.hostname;
+			addAddress(dev, lease.ipaddr);
+		}
+
+		for (const lease of leases6) {
+			const dev = device(lease.macaddr ?? (lease.duid ? `duid:${lease.duid}` : `ipv6:${lease.ip6addr}`), lease.macaddr);
+
+			dev.hostname = dev.hostname ?? lease.hostname;
+
+			/* plain addresses without /128, delegated prefixes with /len */
+			for (const address of L.toArray(lease.ip6addrs))
+				addAddress(dev, address.replace(/\/128$/, ''));
+		}
+
+		this.params.lan = {
+			devices: [ ...devices.values() ].map(dev => Object.assign(dev, { hostname: dev.hostname ?? '?' })),
+			leases4: leases4.length,
+			leases6: leases6.length
+		};
 	},
 
-	render(data) {
-		if (L.hasSystemFeature('dnsmasq') || L.hasSystemFeature('odhcpd'))
-			return this.renderLeases(data);
+	render([leases]) {
+		/* self-generated addresses are not DHCP leases */
+		this.renderUpdateData(L.toArray(leases.dhcp_leases),
+			L.toArray(leases.dhcp6_leases).filter(lease => !lease.self_generated));
 
-		return E([]);
+		return {
+			cards: [ { id: 'dhcp', node: () => this.renderKpi() } ],
+			tabs: [
+				{ id: 'dhcp', title: this.title, count: this.params.lan.devices.length, content: () => this.renderTable() }
+			]
+		};
 	}
 });

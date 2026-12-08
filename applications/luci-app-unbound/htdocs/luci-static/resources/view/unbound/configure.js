@@ -3,7 +3,6 @@
 'require form';
 'require rpc';
 'require uci';
-'require ui';
 'require view';
 'require tools.widgets as widgets';
 
@@ -21,11 +20,10 @@ return view.extend({
 	load() {
 		return Promise.all([
 			uci.load('unbound'),
-			uci.load('dhcp'),
 		]);
 	},
 
-	render([unboundCfg, dhcpCfg]) {
+	render([unboundCfg]) {
 		const m = new form.Map('unbound', _('Recursive DNS'),
 			_("Unbound <a href=\"%s\" target=\"_blank\">(NLnet Labs)</a> is a validating, recursive, and caching DNS resolver <a href=\"%s\" target=\"_blank\">(help)</a>.".format(UBNET, README)));
 
@@ -34,13 +32,6 @@ return view.extend({
 		s.addremove = false;
 
 		const manual = uci.get('unbound', 'ub_main', 'manual_conf');
-		const dhcpLink = uci.get('unbound', 'ub_main', 'dhcp_link');
-		const leasetrig = uci.get('dhcp', 'odhcpd', 'leasetrigger') || 'undefined';
-
-		if (manual === '0' && dhcpLink === 'odhcpd' && leasetrig !== '/usr/lib/unbound/odhcpd.sh') {
-			ui.addTimeLimitedNotification(null, E('p', _('Note: local DNS is configured to look at odhpcd, but odhpcd UCI lease trigger is incorrectly set:') +
-				"dhcp.odhcpd.leasetrigger='" + leasetrig + "'"), 15000, 'note');
-		}
 
 		// Tabs
 		s.tab('basic', _('Basic'));
@@ -118,6 +109,7 @@ return view.extend({
 			pfx.depends('dns64', '1');
 
 			const exga = s.taboption('advanced', form.Flag, 'exclude_ipv6_ga', _('Exclude IPv6 GA'));
+			exga.rmempty = false;
 
 			const din = s.taboption('advanced', form.DynamicList, 'domain_insecure', _('Domain Insecure'),
 				_('List domains to bypass checks of DNSSEC'));
@@ -256,7 +248,7 @@ return view.extend({
 
 			const qrs = s.taboption('resource', form.Flag, 'query_min_strict', _('Strict Minimize'),
 				_("Strict version of 'query minimize' but it can break DNS"));
-			qrs.taboptional = true;
+			qrs.optional = true;
 			qrs.depends('query_minimize', '1');
 
 			const eds = s.taboption('resource', form.Value, 'edns_size', _('EDNS Size'),
@@ -266,12 +258,12 @@ return view.extend({
 
 			const tlm = s.taboption('resource', form.Value, 'ttl_min', _('TTL Minimum'),
 				_('Prevent excessively short cache periods'));
-			tlm.datatype = 'and(uinteger,min(0),max(1200))';
+			tlm.datatype = 'and(uinteger,min(0),max(1800))';
 			tlm.placeholder = '120';
 
 			const tlnm = s.taboption('resource', form.Value, 'ttl_neg_max', _('TTL Neg Max'));
-			tlm.datatype = 'and(uinteger,min(0),max(1200))';
-			tlm.placeholder = '1000';
+			tlnm.datatype = 'and(uinteger,min(0),max(1200))';
+			tlnm.placeholder = '1000';
 
 			const rtt = s.taboption('resource', form.Value, 'rate_limit', _('Query Rate Limit'),
 				_('Prevent client query overload; zero is off'));

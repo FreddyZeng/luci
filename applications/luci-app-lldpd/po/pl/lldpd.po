@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2025-04-07 22:45+0000\n"
+"PO-Revision-Date: 2026-09-16 20:01+0000\n"
 "Last-Translator: Matthaiks <kitynska@gmail.com>\n"
 "Language-Team: Polish <https://hosted.weblate.org/projects/openwrt/"
 "luciapplicationslldpd/pl/>\n"
@@ -9,13 +9,13 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 "
 "|| n%100>=20) ? 1 : 2);\n"
-"X-Generator: Weblate 5.11-dev\n"
+"X-Generator: Weblate 2026.10.dev0\n"
 
 #: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:374
 msgid "1A"
 msgstr "1A"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:853
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:854
 msgctxt "lldpd Custom TLV"
 msgid "Add Custom TLV"
 msgstr "Dodaj niestandardową TLV"
@@ -24,12 +24,12 @@ msgstr "Dodaj niestandardową TLV"
 msgid "Administrative Status"
 msgstr "Status administracyjny"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1005
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1007
 msgid "Advanced Settings"
 msgstr "Ustawienia zaawansowane"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:191
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:202
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:188
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:199
 msgid "Age"
 msgstr "Wiek"
 
@@ -37,7 +37,7 @@ msgstr "Wiek"
 msgid "Ageout count"
 msgstr "Liczba przedawnień"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:675
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:676
 msgid ""
 "Allows an agent to control the propagation of LLDPDUs. By default, the MAC "
 "address %s is used and limits the propagation of the LLDPDU to the nearest "
@@ -51,11 +51,11 @@ msgstr ""
 msgid "Altitude"
 msgstr "Wysokość"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:996
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:998
 msgid "Basic Settings"
 msgstr "Ustawienia podstawowe"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:926
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:928
 msgid "Behaviour"
 msgstr "Zachowanie"
 
@@ -63,7 +63,7 @@ msgstr "Zachowanie"
 msgid "Building"
 msgstr "Budynek"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:717
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:718
 msgid ""
 "By default, LLDP packets are sent when there is a peer speaking LLDP "
 "detected or when there is no peer at all."
@@ -71,33 +71,33 @@ msgstr ""
 "Domyślnie pakiety LLDP są wysyłane, gdy zostanie wykryty LLDP mówiący "
 "równorzędnie lub gdy w ogóle nie ma żadnego równorzędnego partnera."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:728
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:729
 msgid "CDP"
 msgstr "CDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:738
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:739
 msgid "CDP version"
 msgstr "Wersja CDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:740
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:741
 msgid "CDPv1 and CDPv2"
 msgstr "CDPv1 i CDPv2"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:970
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:972
 msgid "CSV of 1 or more hex values, e.g. aa or bb,cc or 11,55,1a"
 msgstr ""
 "Plik CSV zawierający 1 lub więcej wartości szesnastkowych, np. aa lub bb,cc "
 "albo 11,55,1a"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:940
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:942
 msgid "CSV of 3 hex values, e.g. aa,ee,ff"
 msgstr "Plik CSV zawierający 3 wartości szesnastkowe, np. aa,ee,ff"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:39
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:43
 msgid "Cannot have both interface %s and its exclusion %s"
 msgstr "Nie może mieć zarówno interfejsu %s, jak i jego wykluczenia %s"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:289
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:286
 msgid "Capabilities"
 msgstr "Możliwości"
 
@@ -111,15 +111,15 @@ msgstr "Adres"
 
 #: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:46
 #: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:65
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:613
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:611
 msgid "Collecting data..."
 msgstr "Trwa zbieranie danych..."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:588
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:589
 msgid "Communication Device Endpoints (Class III)"
 msgstr "Punkty końcowe urządzeń komunikacyjnych (klasa III)"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:966
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:968
 msgid "Content"
 msgstr "Zawartość"
 
@@ -131,7 +131,7 @@ msgstr "Oparte na współrzędnych"
 msgid "Country"
 msgstr "Kraj"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:845
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:846
 msgid "Custom TLV"
 msgstr "Niestandardowa TLV"
 
@@ -139,7 +139,7 @@ msgstr "Niestandardowa TLV"
 msgid "Datum"
 msgstr "Układ odniesienia"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:847
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:848
 msgid "Default insert behaviour is add."
 msgstr "Domyślnym zachowaniem wstawiania jest dodawanie."
 
@@ -157,11 +157,11 @@ msgstr ""
 msgid "Delete count"
 msgstr "Usuń licznik"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:266
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:263
 msgid "Description"
 msgstr "Opis"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:483
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:484
 msgid ""
 "Determines the transmitted packet TTL (== this value * transmit delay). The "
 "default value is 4 &therefore; the default TTL is 120 seconds."
@@ -170,19 +170,19 @@ msgstr ""
 "iloczynem tej wartości i opóźnienia transmisji. Wartość domyślna to 4. "
 "Odpowiednio domyślna wartość TTL wynosi 120 sekund."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:638
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:639
 msgid "Disable LLDP-MED inventory TLV transmission"
 msgstr "Wyłącz transmisję TLV inwentarza LLDP-MED"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:647
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:648
 msgid "Disable advertising of kernel release, version and machine"
 msgstr "Wyłącz ogłaszanie wydania jądra, wersji i maszyny"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:152
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:150
 msgid "Disabled"
 msgstr "Wyłączone"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:619
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:617
 msgid "Discovered Neighbors"
 msgstr "Odkryci sąsiedzi"
 
@@ -194,7 +194,7 @@ msgstr "Wykryta podstawa"
 msgid "Discovered port"
 msgstr "Odkryty port"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:788
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:789
 msgid "EDP"
 msgstr "EDP"
 
@@ -210,23 +210,23 @@ msgstr "Adres ELIN"
 msgid "Empire State Bldg"
 msgstr "Empire State Bldg"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:730
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:731
 msgid "Enable CDP"
 msgstr "Włącz CDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:790
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:791
 msgid "Enable EDP"
 msgstr "Włącz EDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:770
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:771
 msgid "Enable FDP"
 msgstr "Włącz FDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:708
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:709
 msgid "Enable LLDP"
 msgstr "Włącz LLDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:816
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:817
 msgid "Enable SONMP"
 msgstr "Włącz SONMP"
 
@@ -234,7 +234,7 @@ msgstr "Włącz SONMP"
 msgid "Enable service"
 msgstr "Włącz usługę"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:731
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:732
 msgid ""
 "Enable the support of CDP protocol to deal with Cisco routers that do not "
 "speak LLDP"
@@ -242,7 +242,7 @@ msgstr ""
 "Włącz obsługę protokołu CDP, aby współpracować z routerami Cisco, które nie "
 "obsługują protokołu LLDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:791
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:792
 msgid ""
 "Enable the support of EDP protocol to deal with Extreme routers and switches "
 "that do not speak LLDP."
@@ -250,7 +250,7 @@ msgstr ""
 "Włącz obsługę protokołu EDP, aby obsługiwać routery i przełączniki Extreme, "
 "które nie obsługują protokołu LLDP."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:771
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:772
 msgid ""
 "Enable the support of FDP protocol to deal with Foundry routers that do not "
 "speak LLDP"
@@ -258,7 +258,7 @@ msgstr ""
 "Włącz obsługę protokołu FDP, aby obsługiwać routery Foundry, które nie "
 "obsługują protokołu LLDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:817
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:818
 msgid ""
 "Enable the support of SONMP protocol to deal with Nortel routers and "
 "switches that do not speak LLDP."
@@ -266,7 +266,7 @@ msgstr ""
 "Włącz obsługę protokołu SONMP, aby obsługiwać routery i przełączniki Nortel, "
 "które nie obsługują protokołu LLDP."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:715
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:716
 msgid ""
 "Even when there is no LLDP peer detected but there is a peer speaking "
 "another protocol detected."
@@ -274,27 +274,31 @@ msgstr ""
 "Nawet jeśli nie wykryto żadnego partnera LLDP, ale wykryto partnera "
 "mówiącego innym protokołem."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:768
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:769
 msgid "FDP"
 msgstr "FDP"
+
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:37
+msgid "Failed to control the lldpd initscript: %s"
+msgstr "Nie udało się kontrolować skryptu inicjalizacyjnego lldpd: %s"
 
 #: applications/luci-app-lldpd/htdocs/luci-static/resources/lldpd.js:162
 msgid "Filter"
 msgstr "Filtr"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:663
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:664
 msgid "Force port ID subtype"
 msgstr "Wymuś podtyp identyfikatora portu"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:754
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:755
 msgid "Force sending CDPv2 packets"
 msgstr "Wymuś wysyłanie pakietów CDPv2"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:714
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:715
 msgid "Force sending LLDP packets"
 msgstr "Wymuś wysyłanie pakietów LLDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:586
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:587
 msgid "Generic Endpoint (Class I)"
 msgstr "Ogólny punkt końcowy (klasa I)"
 
@@ -314,15 +318,15 @@ msgstr "Udziel dostępu do informacji o statusie LLDP"
 msgid "Host location type"
 msgstr "Typ położenia hosta"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:272
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:269
 msgid "ID"
 msgstr "Identyfikator"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:273
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:270
 msgid "ID type"
 msgstr "Typ identyfikatora"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:116
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:114
 msgid "IP address"
 msgstr "Adres IP"
 
@@ -334,24 +338,24 @@ msgstr "Przychodzące"
 msgid "Insert count"
 msgstr "Wstaw liczbę"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:667
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:668
 msgid "Interface MAC address"
 msgstr "Adres MAC interfejsu"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:620
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:618
 msgid "Interface Statistics"
 msgstr "Statystyki interfejsu"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:668
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:112
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:669
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:110
 msgid "Interface name"
 msgstr "Nazwa interfejsu"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:922
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:924
 msgid "Invalid TLV string format"
 msgstr "Nieprawidłowy format ciągu TLV"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:648
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:649
 msgid ""
 "Kernel name (ie: Linux) will still be shared, and Inventory software version "
 "will be set to %s."
@@ -359,44 +363,44 @@ msgstr ""
 "Nazwa jądra (np. Linux) będzie nadal udostępniana, a wersja oprogramowania "
 "Inventory zostanie ustawiona na %s."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:706
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:707
 #: applications/luci-app-lldpd/root/usr/share/luci/menu.d/luci-app-lldpd.json:3
 msgid "LLDP"
 msgstr "LLDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:603
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:601
 msgid "LLDP Status"
 msgstr "Status LLDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:584
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:585
 msgid "LLDP-MED device class"
 msgstr "Klasa urządzenia LLDP-MED"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:626
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:627
 msgid "LLDP-MED fast-start"
 msgstr "Szybki start LLDP-MED"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:630
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:631
 msgid "LLDP-MED fast-start tx-interval"
 msgstr "Interwał TX szybkiego startu LLDP-MED"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:595
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:596
 msgid "LLDP-MED policy"
 msgstr "Zasady LLDP-MED"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:674
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:675
 msgid "LLDPDU destination MAC"
 msgstr "Docelowy adres MAC LLDPDU"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1015
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1017
 msgid "LLDPd Settings"
 msgstr "Ustawienia LLDPd"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1016
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1018
 msgid "LLDPd is an implementation of IEEE 802.1ab"
 msgstr "LLDPd jest implementacją standardu IEEE 802.1ab"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:639
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:640
 msgid ""
 "LLDPd will still receive (and publish using SNMP if enabled) those LLDP-MED "
 "TLV but will not send them. Use this option if you do not want to transmit "
@@ -407,7 +411,7 @@ msgstr ""
 "tej opcji, jeśli nie chcesz przesyłać poufnych informacji, takich jak numery "
 "seryjne."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:504
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:505
 msgid "LLDPd won't send any frames; only listen to neighbors."
 msgstr "LLDPd nie wyśle żadnych ramek; nasłuchuj tylko sąsiadów."
 
@@ -415,11 +419,11 @@ msgstr "LLDPd nie wyśle żadnych ramek; nasłuchuj tylko sąsiadów."
 msgid "Latitude"
 msgstr "Szerokość geograficzna"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:608
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:606
 msgid "Local Chassis"
 msgstr "Podstawa lokalna"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:114
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:112
 msgid "Local ID"
 msgstr "Identyfikator lokalny"
 
@@ -432,11 +436,11 @@ msgstr "Interfejs lokalny"
 msgid "Longitude"
 msgstr "Długość geograficzna"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:110
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:108
 msgid "MAC address"
 msgstr "Adres MAC"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:222
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:219
 msgid "MFS"
 msgstr "MFS"
 
@@ -444,19 +448,19 @@ msgstr "MFS"
 msgid "Main Street"
 msgstr "Ulica główna"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:280
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:277
 msgid "Management IP(s)"
 msgstr "Adres(y) IP zarządzania"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:587
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:588
 msgid "Media Endpoint (Class II)"
 msgstr "Medialny punkt końcowy (klasa II)"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:476
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:477
 msgid "Must be a greater than zero number optionally suffixed with \"ms\""
 msgstr "Musi być liczbą większą od zera, opcjonalnie z przyrostkiem „ms”"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:495
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:496
 msgid "Must be a number"
 msgstr "Musi być liczbą"
 
@@ -464,17 +468,17 @@ msgstr "Musi być liczbą"
 msgid "Must contain: 'coordinate ...', 'address ...' or 'elin ...'"
 msgstr "Musi zawierać: 'współrzędna ...', 'adres ...' lub 'elin ...'"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:620
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:621
 msgid "Must start: application ..."
 msgstr "Musi rozpoczynać się: aplikacja ..."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:190
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:201
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:262
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:187
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:198
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:259
 msgid "Name"
 msgstr "Nazwa"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:589
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:590
 msgid "Network Connectivity Device (Class IV)"
 msgstr "Urządzenie do łączności sieciowej (klasa IV)"
 
@@ -486,17 +490,17 @@ msgstr "Sieciowe wejście-wyjście"
 msgid "Network IO for chassis ID"
 msgstr "Sieciowe wejście-wyjście dla identyfikatora podstawy"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:855
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:856
 msgid "Network Interface(s)"
 msgstr "Interfejs(y) sieciowy(-e)"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:999
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1001
 msgid "Network Interfaces"
 msgstr "Interfejsy sieciowe"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:562
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:592
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:596
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:560
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:590
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:594
 msgid "No data to display"
 msgstr "Brak danych do wyświetlenia"
 
@@ -504,15 +508,15 @@ msgstr "Brak danych do wyświetlenia"
 msgid "Number"
 msgstr "Numer"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:937
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:939
 msgid "OUI CSV"
 msgstr "CSV OUI"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1018
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1020
 msgid "On this page you may configure LLDPd parameters."
 msgstr "Na tej stronie możesz skonfigurować parametry LLDPd."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:741
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:742
 msgid "Only CDPv2"
 msgstr "Tylko CDPv2"
 
@@ -531,15 +535,15 @@ msgstr "Zastąp %s."
 msgid "Override the announced location of the host."
 msgstr "Zastąp ogłoszoną lokalizację hosta."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:210
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:207
 msgid "Port ID"
 msgstr "Identyfikator portu"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:211
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:208
 msgid "Port ID type"
 msgstr "Typ identyfikatora portu"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:215
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:212
 msgid "Port description"
 msgstr "Opis portu"
 
@@ -552,11 +556,11 @@ msgstr "Kod pocztowy"
 msgid "Protocol"
 msgstr "Protokół"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1008
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1010
 msgid "Protocols Support"
 msgstr "Obsługa protokołów"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:982
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:984
 msgid "Raw"
 msgstr "Surowy"
 
@@ -570,7 +574,7 @@ msgstr ""
 msgid "Raw location config"
 msgstr "Surowa konfiguracja lokalizacji"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:503
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:504
 msgid "Receive-only mode"
 msgstr "Tryb tylko do odbioru"
 
@@ -578,11 +582,11 @@ msgstr "Tryb tylko do odbioru"
 msgid "Rx"
 msgstr "Rx"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:146
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:144
 msgid "Rx and Tx"
 msgstr "Rx i Tx"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:148
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:146
 msgid "Rx only"
 msgstr "Tylko Rx"
 
@@ -590,31 +594,31 @@ msgstr "Tylko Rx"
 msgid "Rx unrecognized"
 msgstr "Nierozpoznany Rx"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:573
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:574
 msgid "SNMP agentX socket path"
 msgstr "Ścieżka gniazda AgentX SNMP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:814
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:815
 msgid "SONMP (NTDP, NDP, BNMP, BDP)"
 msgstr "SONMP (NTDP, NDP, BNMP, BDP)"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:35
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:39
 msgid "See syntax <a %s>here</a>."
 msgstr "Zobacz składnię <a %s>tutaj</a>."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:747
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:748
 msgid "Send CDP packets even if no CDP peer detected"
 msgstr "Wysyłaj pakiety CDP, nawet jeśli nie wykryto żadnego partnera CDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:798
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:799
 msgid "Send EDP packets even if no EDP peer detected"
 msgstr "Wysyłaj pakiety EDP, nawet jeśli nie wykryto żadnego partnera EDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:778
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:779
 msgid "Send FDP packets even if no FDP peer detected"
 msgstr "Wysyłaj pakiety FDP, nawet jeśli nie wykryto żadnego partnera FDP"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:824
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:825
 msgid "Send SONMP packets even if no SONMP peer detected"
 msgstr "Wysyłaj pakiety SONMP, nawet jeśli nie wykryto żadnego partnera SONMP"
 
@@ -622,7 +626,7 @@ msgstr "Wysyłaj pakiety SONMP, nawet jeśli nie wykryto żadnego partnera SONMP
 msgid "Settings"
 msgstr "Ustawienia"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:655
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:656
 msgid "Specify the behaviour when detecting multiple neighbors"
 msgstr "Określ zachowanie w przypadku wykrycia wielu sąsiadów"
 
@@ -654,11 +658,11 @@ msgstr "Status"
 msgid "Street"
 msgstr "Ulica"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:953
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:955
 msgid "Subtype"
 msgstr "Podtyp"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:468
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:469
 msgid "Suffix %s for millisecond values."
 msgstr "Przyrostek %s dla wartości milisekundowych."
 
@@ -690,11 +694,11 @@ msgstr "Ogłaszanie wejścia-wyjścia zarządzania systemem"
 msgid "System platform description"
 msgstr "Opis platformy systemowej"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1002
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:1004
 msgid "TLV"
 msgstr "TLV"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:846
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:847
 msgid ""
 "TLV that lack network interfaces here are sent according to <code>interface "
 "pattern</code> (Network IO under Network Interfaces)."
@@ -703,7 +707,7 @@ msgstr ""
 "<code>wzorcem interfejsu</code> (Sieciowe wejście-wyjście w Interfejsach "
 "sieciowych)."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:219
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:216
 msgid "TTL"
 msgstr "TTL"
 
@@ -711,7 +715,7 @@ msgstr "TTL"
 msgid "The default description is the kernel name (Linux)."
 msgstr "Domyślnym opisem jest nazwa jądra (Linux)."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:656
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:657
 msgid "The default filter is 15. Refer to &quot;FILTERING NEIGHBORS&quot;."
 msgstr "Domyślny filtr to 15. Patrz &quot;FILTROWANIE SĄSIADÓW&quot;."
 
@@ -719,13 +723,13 @@ msgstr "Domyślny filtr to 15. Patrz &quot;FILTROWANIE SĄSIADÓW&quot;."
 msgid "The default is derived from kernel information."
 msgstr "Wartość domyślna pochodzi z informacji o jądrze."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:465
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:466
 msgid ""
 "The delay between transmissions of LLDP PDU. The default value is 30 seconds."
 msgstr ""
 "Opóźnienie pomiędzy transmisjami LLDP PDU. Wartość domyślna to 30 sekund."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:604
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:602
 msgid ""
 "This page allows you to see discovered LLDP neighbors, local interfaces "
 "statistics and local chassis information."
@@ -733,15 +737,15 @@ msgstr ""
 "Na tej stronie możesz zobaczyć wykrytych sąsiadów LLDP, statystyki "
 "interfejsów lokalnych i informacje o lokalnych podstawach."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:464
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:465
 msgid "Transmit delay"
 msgstr "Opóźnienie transmisji"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:482
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:483
 msgid "Transmit hold value"
 msgstr "Wartość wstrzymania transmisji"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:497
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:498
 msgid "Transmit hold value must be greater than 0"
 msgstr "Wartość wstrzymania transmisji musi być większa niż 0"
 
@@ -757,16 +761,16 @@ msgstr "Tx"
 msgid "Tx discarded"
 msgstr "Odrzucony Tx"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:150
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:148
 msgid "Tx only"
 msgstr "Tylko Tx"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:154
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:252
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:152
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:249
 msgid "Unknown"
 msgstr "Nieznany"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:574
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:575
 msgid ""
 "When set, LLDPd enables an SNMP subagent using AgentX protocol. This enables "
 "information about other systems through SNMP."
@@ -775,7 +779,7 @@ msgstr ""
 "AgentX. Umożliwia to uzyskiwanie informacji o innych systemach za "
 "pośrednictwem protokołu SNMP."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:664
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:665
 msgid ""
 "With this option, you can force the port identifier to be the interface name "
 "or the MAC address."
@@ -783,15 +787,15 @@ msgstr ""
 "Dzięki tej opcji możesz wymusić, aby identyfikator portu był nazwą "
 "interfejsu lub adresem MAC."
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:928
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:930
 msgid "add"
 msgstr "dodaj"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:927
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:929
 msgid "default"
 msgstr "domyślna"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:287
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:284
 msgid "disabled"
 msgstr "wyłączony"
 
@@ -799,7 +803,7 @@ msgstr "wyłączony"
 msgid "enable filter"
 msgstr "włącz filtr"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:287
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/status.js:284
 msgid "enabled"
 msgstr "włączony"
 
@@ -811,7 +815,7 @@ msgstr "zachowaj tylko jednego sąsiada"
 msgid "keep only one protocol"
 msgstr "zachowaj tylko jeden protokół"
 
-#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:929
+#: applications/luci-app-lldpd/htdocs/luci-static/resources/view/lldpd/config.js:931
 msgid "replace"
 msgstr "zastąp"
 
