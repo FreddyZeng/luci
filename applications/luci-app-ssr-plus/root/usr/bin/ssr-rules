@@ -129,6 +129,55 @@ loger() {
 	logger -st ssr-rules[$$] -p$1 $2
 }
 
+# Sync proxy outbound SO_MARK bit 0x4000 to conntrack mark (orthogonal to
+# 0x3f/0x3f00/0x8000/0xff0000/0x0f000000) so CAKE ifb4* ingress ctinfo
+# classifies proxy return traffic into Tin 7. Best-effort when xt_connmark
+# or ip6tables is unavailable.
+proxy_connmark_apply_family() {
+	local cmd="$1" family="$2"
+	command -v "$cmd" >/dev/null 2>&1 || return 0
+	if command "$cmd" -w 10 -t mangle -C OUTPUT \
+		-m mark --mark 0x4000/0x4000 \
+		-m connmark --mark 0/0x4000 \
+		-m comment --comment "$TAG" \
+		-j CONNMARK --set-xmark 0x4000/0x4000 2>/dev/null; then
+		return 0
+	fi
+	if ! command "$cmd" -w 10 -t mangle -I OUTPUT 1 \
+		-m mark --mark 0x4000/0x4000 \
+		-m connmark --mark 0/0x4000 \
+		-m comment --comment "$TAG" \
+		-j CONNMARK --set-xmark 0x4000/0x4000 2>/dev/null; then
+		diag_log "WARN: failed to install $family mangle OUTPUT proxy connmark rule"
+	fi
+	return 0
+}
+
+proxy_connmark_remove_family() {
+	local cmd="$1" tries=0
+	command -v "$cmd" >/dev/null 2>&1 || return 0
+	while [ "$tries" -lt 16 ] && command "$cmd" -w 10 -t mangle -D OUTPUT \
+		-m mark --mark 0x4000/0x4000 \
+		-m connmark --mark 0/0x4000 \
+		-m comment --comment "$TAG" \
+		-j CONNMARK --set-xmark 0x4000/0x4000 2>/dev/null; do
+		tries=$((tries + 1))
+	done
+	return 0
+}
+
+proxy_connmark_rule() {
+	proxy_connmark_apply_family iptables IPv4
+	proxy_connmark_apply_family ip6tables IPv6
+	return 0
+}
+
+proxy_connmark_remove() {
+	proxy_connmark_remove_family iptables
+	proxy_connmark_remove_family ip6tables
+	return 0
+}
+
 flush_r() {
 	flush_iptables() {
 		local ipt="iptables -t $1"
@@ -140,6 +189,7 @@ flush_r() {
 		done
 	}
 	flush_iptables nat
+	proxy_connmark_remove
 	ipset -X ss_spec_lan_ac 2>/dev/null
 	ipset -X ss_spec_wan_ac 2>/dev/null
 	ipset -X ssr_gen_router 2>/dev/null
@@ -449,24 +499,54 @@ ingress_prefixes() {
 	fi
 	for device in $devices; do
 		prefixes=$(ip -o -4 addr show dev "$device" scope global |
-			awk '$3 == "inet" && $4 !~ /\/0$/ {print $4}')
+			awk '$3 == "inet" && $4 ~ /^[0-9.]+\/[0-9]+$/ && $4 !~ /\/0$/ {print $4}')
 		if [ -n "$prefixes" ]; then
 			printf '%s\n' "$prefixes"
 		else
 			ip -4 route show dev "$device" proto kernel scope link |
 				awk '$1 ~ /^[0-9.]+\/[0-9]+$/ && $1 !~ /\/0$/ {print $1}'
 		fi
-	done | awk '!seen[$1]++ {printf "%s ", $1}'
+	done | awk '!seen[$1]++ {printf "%s%s", (n++ ? " " : ""), $1}'
 }
 
 invalidate_flows() {
 	local protocol="$1" networks="$2"
-	if printf '%s %s\n' "$protocol" "$networks" > "$HNAT_CONTROL"; then
-		diag_log "HNAT invalidation requested (protocol=$protocol networks=$networks)"
-	else
-		diag_log "HNAT invalidation failed (protocol=$protocol)"
+	local batch_file="$RULE_STATE/hnat-batch.$$"
+	local batch="" count=0 total=0 rc=0 net
+
+	mkdir -p "$RULE_STATE" 2>/dev/null || true
+	for net in $networks; do
+		batch="${batch:+$batch }$net"
+		count=$((count + 1))
+		total=$((total + 1))
+		if [ "$count" -ge 128 ]; then
+			if ! printf '%s %s\n' "$protocol" "$batch" > "$batch_file" ||
+				! dd if="$batch_file" of="$HNAT_CONTROL" bs=4096 2>/dev/null; then
+				rc=1
+				break
+			fi
+			batch=""
+			count=0
+		fi
+	done
+
+	if [ "$rc" -eq 0 ] && [ "$count" -gt 0 ]; then
+		if ! printf '%s %s\n' "$protocol" "$batch" > "$batch_file" ||
+			! dd if="$batch_file" of="$HNAT_CONTROL" bs=4096 2>/dev/null; then
+			rc=1
+		fi
+	fi
+
+	rm -f "$batch_file"
+
+	if [ "$rc" -ne 0 ]; then
+		diag_log "HNAT invalidation failed (protocol=$protocol networks=$networks)"
 		return 1
 	fi
+	if [ "$total" -gt 0 ]; then
+		diag_log "HNAT invalidation requested (protocol=$protocol networks=$networks)"
+	fi
+	return 0
 }
 
 apply_invalidation() {
@@ -489,8 +569,12 @@ apply_invalidation() {
 
 retry_tcp_invalidation() {
 	local networks
+	if [ ! -e "$HNAT_CONTROL" ]; then
+		rm -f "$TCP_HNAT_RETRY"
+		return 0
+	fi
 	[ -s "$TCP_HNAT_RETRY" ] || return 0
-	read -r networks < "$TCP_HNAT_RETRY" || return 1
+	read -r networks < "$TCP_HNAT_RETRY" || [ -n "$networks" ] || return 1
 	invalidate_flows tcp "$networks" && rm -f "$TCP_HNAT_RETRY"
 }
 
@@ -524,6 +608,7 @@ tp_rule() {
 	if { [ "$server" = "$SERVER" ] || ipset -! add ssr_udp_bypass "$SERVER"; } &&
 		udp_routing_setup && udp_listener_ready && udp_restore "$pending"; then
 		if udp_listener_ready && mv -f "$pending" "$UDP_RULES" && apply_invalidation udp "$DEVICES"; then
+			proxy_connmark_rule
 			diag_log "UDP rules committed (port=$LOCAL_PORT)"
 			return 0
 		fi
@@ -625,15 +710,18 @@ reload_rules() {
 			grep -v '^:SS_SPEC_' "$TCP_RULES"
 			echo COMMIT
 		} | iptables-restore --wait=10 -n || return 1
+		proxy_connmark_rule
 		retry_tcp_invalidation || true
 	fi
 	[ -f "$UDP_RULES" ] || return 0
 	if ssr_listeners_ready "$UDP_LISTENERS" && udp_routing_setup &&
 		udp_restore "$UDP_RULES" && ssr_listeners_ready "$UDP_LISTENERS"; then
+		proxy_connmark_rule
 		diag_log "firewall reload restored UDP rules"
 	else
 		diag_log "firewall reload dropped UDP rules: listener or policy route unavailable"
 		udp_remove
+		[ -s "$TCP_RULES" ] || proxy_connmark_remove
 		return 1
 	fi
 }
@@ -775,7 +863,8 @@ if [ "$operation" = "T" ]; then
 else
 	# The init service enables UDP separately after its listener is ready.
 	devices=$(resolve_interfaces) && udp_remove && flush_r && fw_rule &&
-		ipset_r && ac_rule && gen_include && apply_invalidation tcp "$devices" && tp_rule
+		ipset_r && ac_rule && gen_include && proxy_connmark_rule &&
+		apply_invalidation tcp "$devices" && tp_rule
 fi
 RET=$?
 if [ "$RET" = 0 ]; then
