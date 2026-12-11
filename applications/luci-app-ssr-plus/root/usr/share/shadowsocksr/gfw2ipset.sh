@@ -1,5 +1,7 @@
 #!/bin/sh
+_switch_server="${1:-$switch_server}"
 . $IPKG_INSTROOT/etc/init.d/shadowsocksr
+switch_server="$_switch_server"
 
 STAGE_DIR="/tmp/dnsmasq-ssrplus.stage.$$"
 cleanup() {
@@ -76,11 +78,11 @@ filter_conf() {
 
 run_mode="$(uci_get_by_type global run_mode router)"
 global_server="$(uci_get_by_type global global_server nil)"
+active_server="${switch_server:-$global_server}"
 netflix_server="$(uci_get_by_type global netflix_server nil)"
 netflix_port=""
 if [ "$netflix_server" != "nil" ]; then
-	if [ "$netflix_server" = "$global_server" ] || [ "$netflix_server" = "same" ] ||
-		{ [ -n "$switch_server" ] && [ "$netflix_server" = "$switch_server" ]; }; then
+	if [ "$netflix_server" = "$active_server" ] || [ "$netflix_server" = "same" ]; then
 		netflix_port="$dns_port"
 	else
 		netflix_port="$tmp_shunt_dns_port"

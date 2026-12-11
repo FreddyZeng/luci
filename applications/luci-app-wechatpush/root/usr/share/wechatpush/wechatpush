@@ -628,35 +628,48 @@ function first(){
 
 # 创建计划任务
 function cron(){
-	function del_cron(){
-		( echo `crontab -l 2>/dev/null`|grep -q "wechatpush" ) && crontab -l > conf && sed -i "/wechatpush/d" conf && crontab conf && rm -f conf >/dev/null 2>&1
-	}
-	function re_cron(){
-		/etc/init.d/cron stop
-		/etc/init.d/cron start
-	}
-	del_cron
-	if [ -z "$enable" ]; then
-		re_cron
-		return
-	fi
+	local cron_file="/etc/crontabs/root"
+	local tmp_cron="/tmp/wechatpush_cron.tmp.$$"
+	(
+		mkdir -p /var/lock /etc/crontabs 2>/dev/null
+		exec 9>/var/lock/crontab.lock
+		local tries=0
+		while ! flock -xn 9 2>/dev/null; do
+			tries=$((tries + 1))
+			[ "$tries" -ge 30 ] && exit 1
+			sleep 1
+		done
+		if [ -f "$cron_file" ]; then
+			sed '/wechatpush/d' "$cron_file" > "$tmp_cron" || { rm -f "$tmp_cron"; exit 1; }
+		else
+			: > "$tmp_cron" || { rm -f "$tmp_cron"; exit 1; }
+		fi
+		if [ -n "$enable" ] && [ "$enable" != "0" ]; then
+			# 重置流量
+			if [ -n "$reset_regularly" ] && [ "$reset_regularly" = "1" ]; then
+				printf '0 0 * * * rm %susage.db >/dev/null 2>&1\n' "${dir}" >> "$tmp_cron"
+				printf '0 0 * * * rm %susage6.db >/dev/null 2>&1\n' "${dir}" >> "$tmp_cron"
+			fi
 
-	# 重置流量
-	if [ ! -z "$reset_regularly" ] && [ "$reset_regularly" -eq "1" ]; then
-		crontab -l 2>/dev/null > conf && echo -e "0 0 * * * rm ${dir}usage.db >/dev/null 2>&1" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
-		crontab -l 2>/dev/null > conf && echo -e "0 0 * * * rm ${dir}usage6.db >/dev/null 2>&1" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
-	fi
-
-	# 定时发送
-	if [ -n "$crontab_regular_time" ]; then
-		crontab_regular_time=`echo $crontab_regular_time|sed 's/ /,/g'` 2>/dev/null
-		crontab -l 2>/dev/null > conf && echo -e "0 $crontab_regular_time * * * /usr/share/wechatpush/wechatpush send &" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
-	# 间隔发送
-	elif [ -n "$crontab_interval_time" ]; then
-		crontab -l 2>/dev/null > conf && echo -e "0 */$crontab_interval_time * * * /usr/share/wechatpush/wechatpush send &" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
-	fi
-
-	re_cron
+			# 定时发送
+			if [ -n "$crontab_regular_time" ]; then
+				local regular_time
+				regular_time=$(printf '%s' "$crontab_regular_time" | sed 's/ /,/g')
+				printf '0 %s * * * /usr/share/wechatpush/wechatpush send &\n' "$regular_time" >> "$tmp_cron"
+			# 间隔发送
+			elif [ -n "$crontab_interval_time" ]; then
+				printf '0 */%s * * * /usr/share/wechatpush/wechatpush send &\n' "$crontab_interval_time" >> "$tmp_cron"
+			fi
+		fi
+		if [ ! -f "$cron_file" ]; then
+			if [ -s "$tmp_cron" ]; then
+				cp "$tmp_cron" "${cron_file}.tmp.$$" && mv -f "${cron_file}.tmp.$$" "$cron_file" && crontab "$cron_file" 9>&-
+			fi
+		elif ! cmp -s "$cron_file" "$tmp_cron" 2>/dev/null; then
+			cp "$tmp_cron" "${cron_file}.tmp.$$" && mv -f "${cron_file}.tmp.$$" "$cron_file" && crontab "$cron_file" 9>&-
+		fi
+		rm -f "$tmp_cron" "${cron_file}.tmp.$$" >/dev/null 2>&1
+	)
 }
 
 # 免打扰检测

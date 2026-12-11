@@ -68,7 +68,7 @@ while [ ! -S /var/run/tailscale/tailscaled.sock ]; do
 done
 
 # Execute tailscale up command
-/usr/sbin/tailscale up --reset "$@" || revert_exit "tailscale up failed."
+/usr/sbin/tailscale up --reset --timeout=30s "$@" || revert_exit "tailscale up failed."
 
 # Wait for Tailscale interface and at least one IPv4 or IPv6 address
 count=0

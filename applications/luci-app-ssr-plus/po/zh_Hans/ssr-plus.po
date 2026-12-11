@@ -909,3 +909,9 @@ msgstr "设置监听套接字为双栈"
 
 msgid "Maximum packet size the socks5 server can receive from external"
 msgstr "socks5服务器可以从外部接收的最大数据包大小（单位：字节）"
+
+msgid "Supports IPv4 address (192.168.111.10), CIDR (192.168.111.0/24), IPv4 range (192.168.111.40-192.168.111.254 or 192.168.111.40-254), and !IP exclusion (!192.168.111.113)."
+msgstr "支持单个 IPv4（192.168.111.10）、CIDR 网段（192.168.111.0/24）、IPv4 范围（192.168.111.40-192.168.111.254 或 192.168.111.40-254）以及 !IP 排除语法（!192.168.111.113）。"
+
+msgid "Invalid entry: expected IPv4, CIDR, IPv4 range (max 4096 hosts), or !exclusion."
+msgstr "无效条目：请输入 IPv4 地址、CIDR 网段、IPv4 范围（最多 4096 个地址）或 !排除规则。"

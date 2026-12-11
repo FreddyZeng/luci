@@ -197,8 +197,17 @@ end
 local function processData(szType, content)
 	local result = {type = szType, local_port = 1234, kcp_param = '--nocomp'}
 	if szType == 'ssr' then
+		if type(content) ~= "string" then
+			return nil
+		end
 		local dat = split(content, "/%?")
+		if not dat or not dat[1] then
+			return nil
+		end
 		local hostInfo = split(dat[1], ':')
+		if not hostInfo or not hostInfo[1] or not hostInfo[2] then
+			return nil
+		end
 		result.type = 'ssr'
 		result.server = hostInfo[1]
 		result.server_port = hostInfo[2]
@@ -207,19 +216,31 @@ local function processData(szType, content)
 		result.obfs = hostInfo[5]
 		result.password = base64Decode(hostInfo[6])
 		local params = {}
-		for _, v in pairs(split(dat[2], '&')) do
-			local t = split(v, '=')
-			params[t[1]] = t[2]
+		if dat[2] then
+			for _, v in pairs(split(dat[2], '&')) do
+				local t = split(v, '=')
+				if t[1] then
+					params[t[1]] = t[2]
+				end
+			end
 		end
 		result.obfs_param = base64Decode(params.obfsparam)
 		result.protocol_param = base64Decode(params.protoparam)
 		local group = base64Decode(params.group)
-		if group then
-			result.alias = "[" .. group .. "] "
+		local remarks = base64Decode(params.remarks)
+		if group and group ~= "" then
+			result.alias = "[" .. group .. "] " .. remarks
+		elseif remarks and remarks ~= "" then
+			result.alias = remarks
 		end
-		result.alias = result.alias .. base64Decode(params.remarks)
 	elseif szType == 'vmess' then
+		if type(content) ~= "string" then
+			return nil
+		end
 		local info = jsonParse(content)
+		if type(info) ~= "table" then
+			return nil
+		end
 		result.type = 'v2ray'
 		result.v2ray_protocol = 'vmess'
 		result.server = info.add
@@ -264,7 +285,7 @@ local function processData(szType, content)
 		if info.net == 'quic' then
 			result.quic_guise = info.type
 			result.quic_key = info.key
-			result.quic_security = info.securty
+			result.quic_security = info.security
 		end
 		if info.security then
 			result.security = info.security
@@ -281,22 +302,35 @@ local function processData(szType, content)
 			result.tls = "0"
 		end
 		-- https://www.v2fly.org/config/protocols/vmess.html#vmess-md5-认证信息-淘汰机制
-		if info.aid and (tonumber(info.aid) > 0) then
+		if info.aid and (tonumber(info.aid) or 0) > 0 then
 			result.server = nil
 		end
 	elseif szType == "ss" then
+		if type(content) ~= "string" then
+			return nil
+		end
 		local idx_sp = 0
 		local alias = ""
-		if content:find("#") then
-			idx_sp = content:find("#")
+		if content:find("#", 1, true) then
+			idx_sp = content:find("#", 1, true)
 			alias = content:sub(idx_sp + 1, -1)
 		end
 		local info = content:sub(1, idx_sp - 1)
 		local hostInfo = split(base64Decode(info), "@")
+		if not hostInfo or not hostInfo[1] or not hostInfo[2] then
+			return nil
+		end
 		local host = split(hostInfo[2], ":")
+		if not host or not host[1] or not host[2] then
+			return nil
+		end
 		local userinfo = base64Decode(hostInfo[1])
-		local method = userinfo:sub(1, userinfo:find(":") - 1)
-		local password = userinfo:sub(userinfo:find(":") + 1, #userinfo)
+		local colon = userinfo:find(":", 1, true)
+		if not colon then
+			return nil
+		end
+		local method = userinfo:sub(1, colon - 1)
+		local password = userinfo:sub(colon + 1, #userinfo)
 		result.alias = UrlDecode(alias)
 		result.type = v2_ss
 		result.v2ray_protocol = (v2_ss == "v2ray") and "shadowsocks" or nil
@@ -307,13 +341,17 @@ local function processData(szType, content)
 			local query = split(host[2], "/%?")
 			result.server_port = query[1]
 			local params = {}
-			for _, v in pairs(split(query[2], '&')) do
-				local t = split(v, '=')
-				params[t[1]] = t[2]
+			if query[2] then
+				for _, v in pairs(split(query[2], '&')) do
+					local t = split(v, '=')
+					if t[1] then
+						params[t[1]] = t[2]
+					end
+				end
 			end
 			if params.plugin then
 				local plugin_info = UrlDecode(params.plugin)
-				local idx_pn = plugin_info:find(";")
+				local idx_pn = plugin_info:find(";", 1, true)
 				if idx_pn then
 					result.plugin = plugin_info:sub(1, idx_pn - 1)
 					result.plugin_opts = plugin_info:sub(idx_pn + 1, #plugin_info)
@@ -333,6 +371,9 @@ local function processData(szType, content)
 			result.server = nil
 		end
 	elseif szType == "sip008" then
+		if type(content) ~= "table" then
+			return nil
+		end
 		result.type = v2_ss
 		result.v2ray_protocol = (v2_ss == "v2ray") and "shadowsocks" or nil
 		result.server = content.server
@@ -346,32 +387,45 @@ local function processData(szType, content)
 			result.server = nil
 		end
 	elseif szType == "ssd" then
+		if type(content) ~= "table" then
+			return nil
+		end
+		local method = content.encryption or content.method
 		result.type = v2_ss
 		result.v2ray_protocol = (v2_ss == "v2ray") and "shadowsocks" or nil
 		result.server = content.server
 		result.server_port = content.port
 		result.password = content.password
-		result.encrypt_method_ss = content.method
+		result.encrypt_method_ss = method
 		result.plugin_opts = content.plugin_options
-		result.alias = "[" .. content.airport .. "] " .. content.remarks
+		result.alias = "[" .. tostring(content.airport or "") .. "] " .. tostring(content.remarks or "")
 		if content.plugin == "simple-obfs" then
 			result.plugin = "obfs-local"
 		else
 			result.plugin = content.plugin
 		end
-		if not checkTabValue(encrypt_methods_ss)[content.encryption] then
+		if not checkTabValue(encrypt_methods_ss)[method] then
 			result.server = nil
 		end
 	elseif szType == "trojan" then
+		if type(content) ~= "string" then
+			return nil
+		end
 		local idx_sp = 0
 		local alias = ""
-		if content:find("#") then
-			idx_sp = content:find("#")
+		if content:find("#", 1, true) then
+			idx_sp = content:find("#", 1, true)
 			alias = content:sub(idx_sp + 1, -1)
 		end
 		local info = content:sub(1, idx_sp - 1)
 		local hostInfo = split(info, "@")
+		if not hostInfo or not hostInfo[1] or not hostInfo[2] then
+			return nil
+		end
 		local host = split(hostInfo[2], ":")
+		if not host or not host[1] or not host[2] then
+			return nil
+		end
 		local userinfo = hostInfo[1]
 		local password = userinfo
 		result.alias = UrlDecode(alias)
@@ -381,13 +435,17 @@ local function processData(szType, content)
 		-- 按照官方的建议 默认验证ssl证书
 		result.insecure = "0"
 		result.tls = "1"
-		if host[2]:find("?") then
-			local query = split(host[2], "?")
+		if host[2]:find("?", 1, true) then
+			local query = split(host[2], "%?")
 			result.server_port = query[1]
 			local params = {}
-			for _, v in pairs(split(query[2], '&')) do
-				local t = split(v, '=')
-				params[t[1]] = t[2]
+			if query[2] then
+				for _, v in pairs(split(query[2], '&')) do
+					local t = split(v, '=')
+					if t[1] then
+						params[t[1]] = t[2]
+					end
+				end
 			end
 			if params.sni then
 				-- 未指定peer（sni）默认使用remote addr
@@ -398,8 +456,14 @@ local function processData(szType, content)
 		end
 		result.password = password
 	elseif szType == "vless" then
+		if type(content) ~= "string" then
+			return nil
+		end
 		local url = URL.parse("http://" .. content)
-		local params = url.query
+		if type(url) ~= "table" then
+			return nil
+		end
+		local params = type(url.query) == "table" and url.query or {}
 
 		result.alias = url.fragment and UrlDecode(url.fragment) or nil
 		result.type = "v2ray"
@@ -418,7 +482,7 @@ local function processData(szType, content)
 		result.reality_shortid = params.sid
 		result.reality_spiderx = params.spx and UrlDecode(params.spx) or nil
 		if result.transport == "ws" then
-			result.ws_host = (result.tls ~= "1") and (params.host and UrlDecode(params.host)) or nil
+			result.ws_host = params.host and UrlDecode(params.host) or nil
 			result.ws_path = params.path and UrlDecode(params.path) or "/"
 		-- make it compatible with bullshit, "h2" transport is non-existent at all
 		elseif result.transport == "http" or result.transport == "h2" then
@@ -444,8 +508,8 @@ local function processData(szType, content)
 		elseif result.transport == "tcp" then
 			result.tcp_guise = params.headerType or "none"
 			if result.tcp_guise == "http" then
-				result.tcp_host = params.host and UrlDecode(params.host) or nil
-				result.tcp_path = params.path and UrlDecode(params.path) or nil
+				result.http_host = params.host and UrlDecode(params.host) or nil
+				result.http_path = params.path and UrlDecode(params.path) or nil
 			end
 		end
 	end
@@ -476,7 +540,7 @@ local function wget(url)
 		log("跳过无效订阅地址: " .. tostring(url))
 		return ""
 	end
-	local stdout = luci.sys.exec('wget -q --user-agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/44.0.2403.157 Safari/537.36" -O- ' .. luci.util.shellquote(url))
+	local stdout = luci.sys.exec('wget -q -T 30 --tries=2 --user-agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/44.0.2403.157 Safari/537.36" -O- ' .. luci.util.shellquote(url))
 	return trim(stdout)
 end
 
@@ -523,11 +587,14 @@ local function check_filer(result)
 end
 
 local execute = function()
+	local stopped_for_update = false
+	local totalValid = 0
 	-- exec
 	do
 		if proxy == '0' then -- 不使用代理更新的话先暂停
 			log('服务正在暂停')
-			luci.sys.init.stop(name)
+			luci.sys.call("/etc/init.d/" .. name .. " stop >/dev/null 2>&1 9>&-")
+			stopped_for_update = true
 		end
 		for k, url in ipairs(subscribe_url) do
 			local raw = wget(url)
@@ -538,49 +605,60 @@ local execute = function()
 				tinsert(nodeResult, {})
 				local index = #nodeResult
 				-- SSD 似乎是这种格式 ssd:// 开头的
-				if raw:find('ssd://') then
+				if raw:find('ssd://', 1, true) then
 					szType = 'ssd'
-					local nEnd = select(2, raw:find('ssd://'))
-					nodes = base64Decode(raw:sub(nEnd + 1, #raw))
-					nodes = jsonParse(nodes)
-					local extra = {airport = nodes.airport, port = nodes.port, encryption = nodes.encryption, password = nodes.password}
-					local servers = {}
-					-- SS里面包着 干脆直接这样
-					for _, server in ipairs(nodes.servers) do
-						tinsert(servers, setmetatable(server, {__index = extra}))
+					local nEnd = select(2, raw:find('ssd://', 1, true))
+					local decoded = base64Decode(raw:sub(nEnd + 1, #raw))
+					local parsed = jsonParse(decoded)
+					if type(parsed) == "table" and type(parsed.servers) == "table" then
+						local extra = {airport = parsed.airport, port = parsed.port, encryption = parsed.encryption, password = parsed.password}
+						local servers = {}
+						-- SS里面包着 干脆直接这样
+						for _, server in ipairs(parsed.servers) do
+							if type(server) == "table" then
+								tinsert(servers, setmetatable(server, {__index = extra}))
+							end
+						end
+						nodes = servers
+					else
+						log('SSD 订阅格式无效，跳过该订阅')
+						nodes = {}
 					end
-					nodes = servers
 				-- SS SIP008 直接使用 Json 格式
-				elseif jsonParse(raw) then
-					nodes = jsonParse(raw).servers or jsonParse(raw)
-					if nodes[1].server and nodes[1].method then
-						szType = 'sip008'
-					end
 				else
-					-- ssd 外的格式
-					nodes = split(base64Decode(raw):gsub(" ", "_"), "\n")
+					local parsed = jsonParse(raw)
+					if type(parsed) == "table" then
+						nodes = (type(parsed.servers) == "table") and parsed.servers or parsed
+						if type(nodes) == "table" and type(nodes[1]) == "table" and nodes[1].server and nodes[1].method then
+							szType = 'sip008'
+						else
+							nodes = {}
+						end
+					else
+						-- ssd 外的格式
+						nodes = split(base64Decode(raw):gsub(" ", "_"), "\n")
+					end
 				end
 				for _, v in ipairs(nodes) do
 					if v then
-						local result
+						local ok, result = true, nil
 						if szType then
-							result = processData(szType, v)
-						elseif not szType then
+							ok, result = pcall(processData, szType, v)
+						else
 							local node = trim(v)
 							local dat = split(node, "://")
 							if dat and dat[1] and dat[2] then
-								local dat3 = ""
-								if dat[3] then
-									dat3 = "://" .. dat[3]
-								end
-								if dat[1] == 'ss' or dat[1] == 'trojan' then
-									result = processData(dat[1], dat[2] .. dat3)
+								local payload = table.concat(dat, "://", 2)
+								if dat[1] == 'ss' or dat[1] == 'trojan' or dat[1] == 'vless' then
+									ok, result = pcall(processData, dat[1], payload)
 								else
-									result = processData(dat[1], base64Decode(dat[2]))
+									ok, result = pcall(processData, dat[1], base64Decode(dat[2]))
 								end
 							end
-						else
-							log('跳过未知类型: ' .. szType)
+						end
+						if not ok then
+							log('跳过解析异常的节点: ' .. tostring(result))
+							result = nil
 						end
 						-- log(result)
 						if result then
@@ -595,17 +673,18 @@ local execute = function()
 							end
 							-- 中文做地址的 也没有人拿中文域名搞，就算中文域也有Puny Code SB 机场
 							if not is_valid_server(result.server) or not is_valid_port(result.server_port) or not is_valid_wspath(result.ws_path) or result.alias == "NULL" or check_filer(result) or cache[groupHash][result.hashkey] then
-								log('丢弃无效节点: ' .. result.type .. ' 节点, ' .. tostring(result.alias))
+								log('丢弃无效节点: ' .. tostring(result.type) .. ' 节点, ' .. tostring(result.alias))
 							else
 								-- log('成功解析: ' .. result.type ..' 节点, ' .. result.alias)
 								result.grouphashkey = groupHash
 								tinsert(nodeResult[index], result)
 								cache[groupHash][result.hashkey] = nodeResult[index][#nodeResult[index]]
+								totalValid = totalValid + 1
 							end
 						end
 					end
 				end
-				log('成功解析节点数量: ' .. #nodes)
+				log('成功解析节点数量: ' .. #nodeResult[index])
 			else
 				log(url .. ': 获取内容为空')
 			end
@@ -613,10 +692,10 @@ local execute = function()
 	end
 	-- diff
 	do
-		if next(nodeResult) == nil then
+		if totalValid == 0 then
 			log("更新失败，没有可用的节点信息")
-			if proxy == '0' then
-				luci.sys.init.start(name)
+			if stopped_for_update then
+				luci.sys.call("/etc/init.d/" .. name .. " start >/dev/null 2>&1 9>&- &")
 				log('订阅失败, 恢复服务')
 			end
 			return
@@ -635,7 +714,7 @@ local execute = function()
 				end
 			else
 				if not old.alias then
-					if old.server or old.server_port then
+					if old.server and old.server_port then
 						old.alias = old.server .. ':' .. old.server_port
 						log('忽略手动添加的节点: ' .. old.alias)
 					else
@@ -666,32 +745,54 @@ local execute = function()
 					ucic:set(name, ucic:get_first(name, 'global'), 'global_server', firstServer)
 					ucic:commit(name)
 					log('当前主服务器节点已被删除，正在自动更换为第一个节点。')
-					luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 &")
+					luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 9>&- &")
 				else
 					log('维持当前主服务器节点。')
-					luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 &")
+					luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 9>&- &")
 				end
 			else
 				log('没有服务器节点了，停止服务')
-				luci.sys.call("/etc/init.d/" .. name .. " stop > /dev/null 2>&1 &")
+				luci.sys.call("/etc/init.d/" .. name .. " stop >/dev/null 2>&1 9>&- &")
 			end
+		elseif stopped_for_update then
+			luci.sys.call("/etc/init.d/" .. name .. " start >/dev/null 2>&1 9>&- &")
 		end
 		log('新增节点数量: ' .. add, '删除节点数量: ' .. del)
 		log('订阅更新成功')
 	end
 end
 
+local LOCK_FILE = "/var/lock/ssr-subscribe.lock"
 if subscribe_url and #subscribe_url > 0 then
+	if os.getenv("SSR_SUBSCRIBE_LOCKED") ~= "1" then
+		luci.sys.call("mkdir -p /var/lock >/dev/null 2>&1")
+		if luci.sys.call("command -v flock >/dev/null 2>&1") == 0 then
+			local script = (arg and arg[0]) or "/usr/share/shadowsocksr/subscribe.lua"
+			local lock_sh = string.format(
+				"exec 9>%s || exit 2; i=0; while ! flock -xn 9 2>/dev/null; do i=$((i+1)); [ \"$i\" -ge 60 ] && exit 2; sleep 1; done; SSR_SUBSCRIBE_LOCKED=1 /usr/bin/lua %s",
+				luci.util.shellquote(LOCK_FILE),
+				luci.util.shellquote(script)
+			)
+			local rc = luci.sys.call(lock_sh)
+			if rc == 2 or rc == 512 then
+				log('等待订阅更新锁超时，跳过本次并发更新')
+			end
+			os.exit(rc == 0 and 0 or 1)
+		end
+	end
 	xpcall(execute, function(e)
 		log(e)
 		log(debug.traceback())
 		log('发生错误, 正在恢复服务')
 		local firstServer = ucic:get_first(name, uciType)
 		if firstServer then
-			luci.sys.call("/etc/init.d/" .. name .. " restart > /dev/null 2>&1 &") -- 不加&的话日志会出现的更早
+			luci.sys.call("/etc/init.d/" .. name .. " restart >/dev/null 2>&1 9>&- &") -- 不加&的话日志会出现的更早
 			log('重启服务成功')
+		elseif proxy == '0' then
+			luci.sys.call("/etc/init.d/" .. name .. " start >/dev/null 2>&1 9>&- &")
+			log('恢复服务成功')
 		else
-			luci.sys.call("/etc/init.d/" .. name .. " stop > /dev/null 2>&1 &") -- 不加&的话日志会出现的更早
+			luci.sys.call("/etc/init.d/" .. name .. " stop >/dev/null 2>&1 9>&- &") -- 不加&的话日志会出现的更早
 			log('停止服务成功')
 		end
 	end)

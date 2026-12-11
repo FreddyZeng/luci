@@ -4,7 +4,7 @@ local ucursor = require "luci.model.uci".cursor()
 local json = require "luci.jsonc"
 
 local server_section = arg[1]
-local proto = arg[2]
+local proto = arg[2] or ""
 local local_port = arg[3] or "0"
 local socks_port = arg[4] or "0"
 
@@ -12,6 +12,7 @@ local server = server_section and ucursor:get_all("shadowsocksr", server_section
 if not server then
 	os.exit(1)
 end
+local use_cert = (server.certificate == "1" and server.certpath and server.certpath ~= "")
 local outbound_settings = nil
 
 function vmess_vless()
@@ -71,7 +72,7 @@ function wireguard()
 			{
 				publicKey = server.peer_pubkey,
 				preSharedKey = server.preshared_key,
-				endpoint = server.server .. ":" .. server.server_port
+				endpoint = (server.server and server.server_port) and (server.server .. ":" .. server.server_port) or nil
 			}
 		},
 		mtu = tonumber(server.mtu)
@@ -151,7 +152,7 @@ local Xray = {
 				fingerprint = server.fingerprint,
 				allowInsecure = (server.insecure == "1"),
 				serverName = server.tls_host,
-				certificates = server.certificate and {
+				certificates = use_cert and {
 					usage = "verify",
 					certificateFile = server.certpath
 				} or nil
@@ -170,8 +171,8 @@ local Xray = {
 					type = server.tcp_guise,
 					request = {
 						-- request
-						path = {server.http_path} or {"/"},
-						headers = {Host = {server.http_host} or {}}
+						path = (server.http_path and server.http_path ~= "") and {server.http_path} or {"/"},
+						headers = {Host = (server.http_host and server.http_host ~= "") and {server.http_host} or {}}
 					}
 				}
 			} or nil,
@@ -199,7 +200,7 @@ local Xray = {
 			httpSettings = (server.transport == "h2") and {
 				-- h2
 				path = server.h2_path or "",
-				host = {server.h2_host} or nil,
+				host = (server.h2_host and server.h2_host ~= "") and {server.h2_host} or nil,
 				read_idle_timeout = tonumber(server.read_idle_timeout) or nil,
 				health_check_timeout = tonumber(server.health_check_timeout) or nil
 			} or nil,
@@ -254,7 +255,7 @@ local trojan = {
 	ssl = {
 		verify = (server.insecure == "0") and true or false,
 		verify_hostname = (server.tls == "1") and true or false,
-		cert = (server.certificate) and server.certpath or nil,
+		cert = use_cert and server.certpath or nil,
 		cipher = cipher,
 		cipher_tls13 = cipher13,
 		sni = server.tls_host,
@@ -289,62 +290,66 @@ local ss = {
 	fast_open = (server.fast_open == "1") and true or false,
 	reuse_port = true
 }
-local hysteria = {
-	server = server.server .. ":" .. server.server_port,
-	protocol = server.hysteria_protocol,
-	up_mbps = tonumber(server.uplink_capacity),
-	down_mbps = tonumber(server.downlink_capacity),
-	socks5 = (proto:find("tcp") and tonumber(socks_port) and tonumber(socks_port) ~= 0) and {
-		listen = "0.0.0.0:" .. tonumber(socks_port),
-		timeout = 300,
-		disable_udp = false
-	} or nil,
-	redirect_tcp = (proto:find("tcp") and local_port ~= "0") and {
-		listen = "0.0.0.0:" .. tonumber(local_port),
-		timeout = 300
-	} or nil,
-	tproxy_udp = (proto:find("udp") and local_port ~= "0") and {
-		listen = "0.0.0.0:" .. tonumber(local_port),
-		timeout = 60
-	} or nil,
-	obfs = server.seed,
-	auth = (server.auth_type == "1") and server.auth_payload or nil,
-	auth_str = (server.auth_type == "2") and server.auth_payload or nil,
-	alpn = server.quic_tls_alpn,
-	server_name = server.tls_host,
-	insecure = (server.insecure == "1") and true or false,
-	ca = (server.certificate) and server.certpath or nil,
-	recv_window_conn = tonumber(server.recv_window_conn),
-	recv_window = tonumber(server.recv_window),
-	disable_mtu_discovery = (server.disable_mtu_discovery == "1") and true or false,
-	fast_open = (server.fast_open == "1") and true or false,
-	lazy_start = (server.lazy_start == "1") and true or false
-}
-local tuic = {
-	relay = {
-		server = server.server .. ":" .. server.server_port,
-		ip = server.tuic_ip,
-		uuid = server.tuic_uuid,
-		password = server.tuic_passwd,
-		certificates = server.certificate and { server.certpath } or nil,
-		udp_relay_mode = server.udp_relay_mode,
-		congestion_control = server.congestion_control,
-		heartbeat = server.heartbeat and server.heartbeat .. "s" or nil,
-		timeout = server.timeout and server.timeout .. "s" or nil,
-		gc_interval = server.gc_interval and server.gc_interval .. "s" or nil,
-		gc_lifetime = server.gc_lifetime and server.gc_lifetime .. "s" or nil,
-		alpn = server.tls_alpn,
-		disable_sni = (server.disable_sni == "1") and true or false,
-		zero_rtt_handshake = (server.zero_rtt_handshake == "1") and true or false,
-		send_window = tonumber(server.send_window),
-		receive_window = tonumber(server.receive_window)
-        },
-	["local"] = {
-		server = "0.0.0.0:" .. tonumber(local_port),
-		--dual_stack = (server.tuic_dual_stack == "1") and true or false,
-		max_packet_size = tonumber(server.tuic_max_package_size)
+local function build_hysteria()
+	return {
+		server = (server.server and server.server_port) and (server.server .. ":" .. server.server_port) or nil,
+		protocol = server.hysteria_protocol,
+		up_mbps = tonumber(server.uplink_capacity),
+		down_mbps = tonumber(server.downlink_capacity),
+		socks5 = (proto:find("tcp") and tonumber(socks_port) and tonumber(socks_port) ~= 0) and {
+			listen = "0.0.0.0:" .. tonumber(socks_port),
+			timeout = 300,
+			disable_udp = false
+		} or nil,
+		redirect_tcp = (proto:find("tcp") and local_port ~= "0") and {
+			listen = "0.0.0.0:" .. tonumber(local_port),
+			timeout = 300
+		} or nil,
+		tproxy_udp = (proto:find("udp") and local_port ~= "0") and {
+			listen = "0.0.0.0:" .. tonumber(local_port),
+			timeout = 60
+		} or nil,
+		obfs = server.seed,
+		auth = (server.auth_type == "1") and server.auth_payload or nil,
+		auth_str = (server.auth_type == "2") and server.auth_payload or nil,
+		alpn = server.quic_tls_alpn,
+		server_name = server.tls_host,
+		insecure = (server.insecure == "1") and true or false,
+		ca = use_cert and server.certpath or nil,
+		recv_window_conn = tonumber(server.recv_window_conn),
+		recv_window = tonumber(server.recv_window),
+		disable_mtu_discovery = (server.disable_mtu_discovery == "1") and true or false,
+		fast_open = (server.fast_open == "1") and true or false,
+		lazy_start = (server.lazy_start == "1") and true or false
 	}
-}
+end
+local function build_tuic()
+	return {
+		relay = {
+			server = (server.server and server.server_port) and (server.server .. ":" .. server.server_port) or nil,
+			ip = server.tuic_ip,
+			uuid = server.tuic_uuid,
+			password = server.tuic_passwd,
+			certificates = use_cert and { server.certpath } or nil,
+			udp_relay_mode = server.udp_relay_mode,
+			congestion_control = server.congestion_control,
+			heartbeat = server.heartbeat and server.heartbeat .. "s" or nil,
+			timeout = server.timeout and server.timeout .. "s" or nil,
+			gc_interval = server.gc_interval and server.gc_interval .. "s" or nil,
+			gc_lifetime = server.gc_lifetime and server.gc_lifetime .. "s" or nil,
+			alpn = server.tls_alpn,
+			disable_sni = (server.disable_sni == "1") and true or false,
+			zero_rtt_handshake = (server.zero_rtt_handshake == "1") and true or false,
+			send_window = tonumber(server.send_window),
+			receive_window = tonumber(server.receive_window)
+		},
+		["local"] = {
+			server = "0.0.0.0:" .. tonumber(local_port),
+			--dual_stack = (server.tuic_dual_stack == "1") and true or false,
+			max_packet_size = tonumber(server.tuic_max_package_size)
+		}
+	}
+end
 local config = {}
 function config:new(o)
 	o = o or {}
@@ -380,10 +385,10 @@ function config:handleIndex(index)
 			print(json.stringify(naiveproxy, 1))
 		end,
 		hysteria = function()
-			print(json.stringify(hysteria, 1))
+			print(json.stringify(build_hysteria(), 1))
 		end,
 		tuic = function()
-			print(json.stringify(tuic, 1))
+			print(json.stringify(build_tuic(), 1))
 		end
 	}
 	if switch[index] then

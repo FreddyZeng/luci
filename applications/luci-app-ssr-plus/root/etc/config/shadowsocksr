@@ -1,0 +1,37 @@
+
+config global
+	option global_server 'nil'
+	option netflix_server 'nil'
+	option netflix_proxy '0'
+	option threads '0'
+	option run_mode 'router'
+	option dports '2'
+	option pdnsd_enable '0'
+	option tunnel_forward '1.1.1.1:53'
+	option monitor_enable '1'
+	option netflix_enable '0'
+	option adblock '0'
+	option enable_switch '0'
+	option gfwlist_url 'https://fastly.jsdelivr.net/gh/YW5vbnltb3Vz/domain-list-community@release/gfwlist.txt'
+	option chnroute_url 'https://fastly.jsdelivr.net/gh/gaoyifan/china-operator-ip@ip-lists/china.txt'
+
+config server_subscribe
+	option proxy '0'
+	option auto_update_time '2'
+	option auto_update '1'
+	option filter_words '过期时间/剩余流量/QQ群/官网/防失联地址/回国'
+	option save_words ''
+
+config access_control
+	option router_proxy '1'
+	list Interface 'lan'
+	option lan_ac_mode 'b'
+	list lan_ac_ips '192.168.111.40-192.168.111.254'
+	list lan_ac_ips '!192.168.111.113'
+
+config socks5_proxy
+	option server 'nil'
+	option local_port '1080'
+
+config server_global
+	option enable_server '0'

@@ -4,6 +4,7 @@
 		"read": {
 			"uci": [ "cloudflared" ],
 			"ubus": {
+				"file": [ "read", "exec" ],
 				"service": [ "list" ]
 			},
 			"file": {
@@ -14,6 +15,9 @@
 		},
 		"write": {
 			"uci": [ "cloudflared" ],
+			"ubus": {
+				"file": [ "write" ]
+			},
 			"file": {
 				"/etc/cloudflared/*": [ "write" ]
 			}

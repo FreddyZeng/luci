@@ -12,6 +12,7 @@
 				"/usr/sbin/tailscale status --json": [ "exec" ]
 			},
 			"ubus": {
+				"file": [ "exec", "stat" ],
 				"service": [ "list" ],
 				"network.interface": [ "dump" ]
 			},
@@ -21,6 +22,9 @@
 			"file": {
 				"/usr/sbin/tailscale login": [ "exec" ],
 				"/usr/sbin/tailscale logout": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
 			},
 			"uci": [ "tailscale" ]
 		}

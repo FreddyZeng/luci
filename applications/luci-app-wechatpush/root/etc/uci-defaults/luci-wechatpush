@@ -176,4 +176,4 @@ echo "" > ${dir}ssh_login
 echo "" > ${dir}web_failed
 echo "" > ${dir}ssh_failed
 
-nohup sh -c 'while [ -f /var/lock/opkg.lock ]; do sleep 1; done; opkg remove luci-app-serverchan; rm -rf /tmp/luci-*' >/dev/null 2>&1 &
+( sh -c 'while [ -f /var/lock/opkg.lock ]; do sleep 1; done; opkg remove luci-app-serverchan; rm -rf /tmp/luci-*' ) </dev/null >/dev/null 2>&1 &

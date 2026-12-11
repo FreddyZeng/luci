@@ -53,14 +53,15 @@ test_proxy() {
 	local servername=$(uci_get_by_name "$1" server)
 	local serverport=$(uci_get_by_name "$1" server_port)
 	ipset add whitelist "$servername" 2>/dev/null
+	local iret=$?
 	tcping -q -c 3 -i 1 -t 2 -p "$serverport" "$servername"
 	if [ "$?" -gt "0" ]; then
-		ipset del whitelist "$servername" 2>/dev/null
+		[ "$iret" -eq 0 ] && ipset del whitelist "$servername" 2>/dev/null
 		return 1
 	fi
 	/usr/bin/ssr-check "$servername" "$serverport" "$switch_time"
 	local ret=$?
-	ipset del whitelist "$servername" 2>/dev/null
+	[ "$iret" -eq 0 ] && ipset del whitelist "$servername" 2>/dev/null
 	if [ "$ret" = "0" ]; then
 		return 0
 	else
@@ -77,9 +78,10 @@ search_proxy() {
 	local servername=$(uci_get_by_name "$1" server)
 	local serverport=$(uci_get_by_name "$1" server_port)
 	ipset add whitelist "$servername" 2>/dev/null
+	local iret=$?
 	/usr/bin/ssr-check "$servername" "$serverport" "$switch_time"
 	local ret=$?
-	ipset del whitelist "$servername" 2>/dev/null
+	[ "$iret" -eq 0 ] && ipset del whitelist "$servername" 2>/dev/null
 	if [ "$ret" = "0" ]; then
 		server_locate=$server_count
 		ENABLE_SERVER=$1

@@ -42,5 +42,5 @@ fi
 	# Debounce slightly so firewall reload & mosdns ifup settle first
 	sleep 4
 	/etc/init.d/shadowsocksr recover wan 9>&- || log_diag "ifup iface=$INTERFACE: SSR+ recovery deferred"
-) >/dev/null 2>&1 &
+) </dev/null >/dev/null 2>&1 1000>&- &
 exit 0
