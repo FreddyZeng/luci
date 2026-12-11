@@ -1,49 +1,169 @@
 #!/bin/sh
 
-logfile="/tmp/wechatpush/wechatpush.log"
-dir="/tmp/wechatpush/" && mkdir -p ${dir} && mkdir -p ${dir}/client
-oui_base=${dir}oui_base.txt
-oui_data=$(uci get wechatpush.config.oui_data 2>/dev/null)
-oui_url="https://standards-oui.ieee.org/oui/oui.txt"
+dir="/tmp/wechatpush"
+api_dir="/usr/share/wechatpush/api"
+logfile="$dir/wechatpush.log"
+oui_base="$dir/oui_base.txt"
+mkdir -p "$dir/client" /var/lock || exit 1
 
-function file_date(){
-	file_dir="$1"
-	[ -f ${file_dir} ] && filerow=$(grep -c "" ${file_dir}) || filerow="0"
-	[ "$filerow" -ne "0" ] && datetime=$(date -r ${file_dir} +%s 2>/dev/null) || datetime=0
-	expr $(date +%s) - $datetime
+debug() {
+	logger -p daemon.debug -t wechatpush "pid=$$ $*" 2>/dev/null || :
 }
 
-function down_oui(){
-	if [ ! -z "$oui_data" ] && [ "$oui_data" -ne "3" ]; then
-		echo "`date "+%Y-%m-%d %H:%M:%S"` 【info】开始后台更新 MAC 信息文件" >> ${logfile}
-		wget --no-check-certificate -t 10 -T 15 -O ${dir}oui.txt "$oui_url" >/dev/null 2>&1
-		rc=$?
-		[ "$rc" -ne "0" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` 【!!!】设备 MAC 信息文件下载失败，返回码为 $rc " >> "${logfile}" && return
-		echo "`date "+%Y-%m-%d %H:%M:%S"` 【info】设备 MAC 信息文件下载成功，处理中" >> ${logfile}
-		if [ "$oui_data" -eq "1" ]; then
-			cat ${dir}oui.txt | grep -i -E ".*(base 16).*(apple|aruba|asus|autelan|belkin|bhu|buffalo|cctf|cisco|comba|datang|dell|dlink|dowell|ericsson|fast|feixun|fiberhome|fujitsu|grentech|h3c|hisense|hiwifi|honghai|honghao|hp|htc|huawei|intel|jinli|jse|lenovo|lg|liteon|malata|meizu|mercury|meru|moto|netcore|netgear|nokia|omron|oneplus|oppo|philips|router_unkown|samsung|shanzhai|sony|start_net|sunyuanda|tcl|tenda|texas|tianyu|tp-link|ubq|undefine|VMware|utstarcom|volans|xerox|xiaomi|zdc|zhongxing|smartisan).*" | sed -E 's/( Electronic| Technology| Intelligence| TECHNOLOGIES| Device| Systems| TELECOMMUNICATIONS| Instruments| Electronics| Corporation| Telecommunication| Communications| Electrical| Technology| Corporate| Intelligent| Interactive| MOBILE| Solutions| Mobility| Meraki| ELECTRO| VISUAL| Limited| International| Information| LLC|Co$|Co\.|Ltd\.$|Inc\.|B\.V\.$|AB$|,).*$/ /I; s/[[:space:]]*$//; s/ +$//' > ${oui_base}
-		elif [ "$oui_data" -eq "2" ]; then
-			cat ${dir}oui.txt | grep -i "(base 16)" | sed -E 's/( Electronic| Technology| Intelligence| TECHNOLOGIES| Device| Systems| TELECOMMUNICATIONS| Instruments| Electronics| Corporation| Telecommunication| Communications| Electrical| Technology| Corporate| Intelligent| Interactive| MOBILE| Solutions| Mobility| Meraki| ELECTRO| VISUAL| Limited| International| Information| LLC|Co$|Co\.|Ltd\.$|Inc\.|B\.V\.$|AB$|,).*$/ /I; s/[[:space:]]*$//; s/ +$//' > ${oui_base}
-		fi
-		rm -f ${dir}oui.txt >/dev/null 2>&1
-		echo "`date "+%Y-%m-%d %H:%M:%S"` 【info】设备 MAC 信息文件处理完成" >> ${logfile}
+lock_update() {
+	exec 9>"/var/lock/wechatpush-$1.lock" && flock -xn 9
+}
+
+download() {
+	curl --fail --silent --show-error --location --proto '=https' \
+		--connect-timeout 5 --max-time 20 --output "$2" "$1"
+}
+
+valid_api_list() {
+	# The first field is a URL (optionally without a scheme). Existing lists
+	# can follow it with curl options, including quoted header arguments.
+	awk '
+		{ sub(/\r$/, "") }
+		/^[[:space:]]*($|#)/ { next }
+		{
+			url = $1
+			sub(/^https?:\/\//, "", url)
+			host = url
+			sub(/[\/?#].*$/, "", host)
+			if (host !~ /^([[:alnum:]][[:alnum:].-]*\.[[:alnum:]-]+|\[[[:xdigit:].:]+\])(:[0-9]+)?$/ ||
+			    url ~ /[<>]/ || (NF > 1 && $2 !~ /^--?[[:alnum:]]/))
+				exit 1
+			count++
+		}
+		END { if (!count) exit 1 }
+	' "$1"
+}
+
+update_ip_list() (
+	action="$1"
+	family="$2"
+	case "$family" in
+		ipv4|ipv6) ;;
+		*) exit 1 ;;
+	esac
+
+	debug "op=$action family=$family stage=start"
+	if ! lock_update "$family"; then
+		debug "op=$action family=$family result=busy"
+		exit 1
 	fi
-}
 
-if [ "$1" == "get_client" ]; then
-	# 生成在线设备列表，沿用 LUA 版本生成的临时文件
-	devices=$(find /tmp/wechatpush/client -type f -print0 | xargs -0 cat | sed "s/'/\"/g" | tr '\n' ',')
-	echo "{\"devices\": [${devices%,}]}"
-elif [ "$1" == "clear_log" ]; then
-	# 清空日志
-	> /tmp/wechatpush/wechatpush.log
-elif [ "$1" == "update_list" ]; then
-	# 更新 API 列表
-	echo "`date "+%Y-%m-%d %H:%M:%S"` 【info】开始更新 $2 API 列表" >> ${logfile}
-	wget --no-check-certificate -t 3 -T 15 -O "/tmp/wechatpush/${2}.list" "https://raw.githubusercontent.com/tty228/luci-app-wechatpush/master/root/usr/share/wechatpush/api/${2}.list" >/dev/null 2>&1
-	[ "$?" -eq "0" ] && mv -f "/tmp/wechatpush/${2}.list" "/usr/share/wechatpush/api/${2}.list" && echo "`date "+%Y-%m-%d %H:%M:%S"` 【info】 $2 API 列表更新成功" >> ${logfile}
-elif [ "$1" == "down_oui" ]; then
-	# 更新 MAC 信息列表
-	[ `file_date "$oui_base"` -lt "86400" ] && return 2
-	down_oui > /dev/null 2>&1 &
-fi
+	# Create the candidate on the destination filesystem. Readers see the
+	# previous complete list until the candidate is ready to rename.
+	tmp=$(mktemp "$api_dir/.$family.list.XXXXXX") || {
+		debug "op=$action family=$family result=stage_failed"
+		exit 1
+	}
+	trap 'rm -f "$tmp"' EXIT
+	trap 'exit 1' HUP INT TERM
+
+	url="https://raw.githubusercontent.com/tty228/luci-app-wechatpush/master/root/usr/share/wechatpush/api/$family.list"
+	start=$(date +%s)
+	if download "$url" "$tmp" 2>/dev/null; then
+		debug "op=$action family=$family stage=download duration_s=$(( $(date +%s) - start )) bytes=$(wc -c < "$tmp")"
+	else
+		rc=$?
+		debug "op=$action family=$family result=download_failed rc=$rc duration_s=$(( $(date +%s) - start ))"
+		exit 1
+	fi
+
+	if ! valid_api_list "$tmp"; then
+		debug "op=$action family=$family result=invalid_list"
+		exit 1
+	fi
+	if ! chmod 644 "$tmp" ||
+	   ! mv -f "$tmp" "$api_dir/$family.list"; then
+		debug "op=$action family=$family result=publish_failed"
+		exit 1
+	fi
+	debug "op=$action family=$family result=updated"
+)
+
+start_oui() (
+	if ! lock_update oui; then
+		debug "op=down_oui result=busy"
+		exit 1
+	fi
+	oui_data=$(uci -q get wechatpush.config.oui_data)
+	case "$oui_data" in
+		1|2) ;;
+		*) debug "op=down_oui result=disabled"; exit 0 ;;
+	esac
+	# Store the format identifier in the same atomic file as the entries.
+	# An earlier cache, or one built for another mode, is not fresh here.
+	if [ -s "$oui_base" ] && IFS= read -r cached_mode < "$oui_base" &&
+	   [ "$cached_mode" = "#mode=$oui_data" ]; then
+		now=$(date +%s)
+		if modified=$(date -r "$oui_base" +%s 2>/dev/null) &&
+		   [ "$now" -ge "$modified" ] &&
+		   [ "$((now - modified))" -lt 86400 ]; then
+			debug "op=down_oui result=fresh"
+			exit 2
+		fi
+	fi
+
+	# The background job inherits the lock until its atomic publish or cleanup.
+	(
+		debug "op=down_oui stage=start"
+		work=$(mktemp -d "$dir/.oui.XXXXXX") || {
+			debug "op=down_oui result=stage_failed"
+			exit 1
+		}
+		trap 'rm -f "$work/raw" "$work/matched" "$work/db"; rmdir "$work"' EXIT
+		trap 'exit 1' HUP INT TERM
+
+		start=$(date +%s)
+		if download "https://standards-oui.ieee.org/oui/oui.txt" "$work/raw"; then
+			debug "op=down_oui stage=download duration_s=$(( $(date +%s) - start )) bytes=$(wc -c < "$work/raw")"
+		else
+			rc=$?
+			debug "op=down_oui result=download_failed rc=$rc duration_s=$(( $(date +%s) - start ))"
+			exit 1
+		fi
+
+		if [ "$oui_data" = 1 ]; then
+			filter=".*(base 16).*(apple|aruba|asus|autelan|belkin|bhu|buffalo|cctf|cisco|comba|datang|dell|dlink|dowell|ericsson|fast|feixun|fiberhome|fujitsu|grentech|h3c|hisense|hiwifi|honghai|honghao|hp|htc|huawei|intel|jinli|jse|lenovo|lg|liteon|malata|meizu|mercury|meru|moto|netcore|netgear|nokia|omron|oneplus|oppo|philips|router_unkown|samsung|shanzhai|sony|start_net|sunyuanda|tcl|tenda|texas|tianyu|tp-link|ubq|undefine|VMware|utstarcom|volans|xerox|xiaomi|zdc|zhongxing|smartisan).*"
+		else
+			filter='[(]base 16[)]'
+		fi
+		if ! grep -i -E "$filter" "$work/raw" > "$work/matched" ||
+		   ! {
+			   printf '#mode=%s\n' "$oui_data" &&
+				   sed -E 's/( Electronic| Technology| Intelligence| TECHNOLOGIES| Device| Systems| TELECOMMUNICATIONS| Instruments| Electronics| Corporation| Telecommunication| Communications| Electrical| Technology| Corporate| Intelligent| Interactive| MOBILE| Solutions| Mobility| Meraki| ELECTRO| VISUAL| Limited| International| Information| LLC|Co$|Co\.|Ltd\.$|Inc\.|B\.V\.$|AB$|,).*$/ /I; s/[[:space:]]*$//; s/ +$//' "$work/matched"
+		   } > "$work/db" ||
+		   ! chmod 644 "$work/db"; then
+			debug "op=down_oui result=publish_failed"
+			exit 1
+		fi
+
+		current_mode=$(uci -q get wechatpush.config.oui_data) || {
+			debug "op=down_oui result=mode_read_failed"
+			exit 1
+		}
+		if [ "$current_mode" != "$oui_data" ]; then
+			debug "op=down_oui result=mode_changed"
+			exit 1
+		fi
+		if ! mv -f "$work/db" "$oui_base"; then
+			debug "op=down_oui result=publish_failed"
+			exit 1
+		fi
+		debug "op=down_oui result=updated"
+	) </dev/null >/dev/null 2>&1 &
+)
+
+case "$1" in
+	get_client)
+		devices=$(find "$dir/client" -type f -print0 | xargs -0 cat | sed "s/'/\"/g" | tr '\n' ',')
+		echo "{\"devices\": [${devices%,}]}"
+		;;
+	clear_log) : > "$logfile" ;;
+	update_list|update_ip_list|auto_update_ip_list) update_ip_list "$@" ;;
+	down_oui) start_oui ;;
+	*) exit 1 ;;
+esac

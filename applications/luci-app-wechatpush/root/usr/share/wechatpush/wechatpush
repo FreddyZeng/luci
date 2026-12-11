@@ -70,8 +70,6 @@ function read_config(){
 	login_ip_white_list=`echo "$login_ip_white_list"|sed 's/ /\n/g'` 2>/dev/null
 	mark_mac_list="${mac_online_list} ${mac_offline_list}"
 	mark_mac_list=`echo "$mark_mac_list"|sed 's/ /\n/g'|sed 's/-/ /'` 2>/dev/null
-	ipv4_urllist=`cat /usr/share/wechatpush/api/ipv4.list` 2>/dev/null
-	ipv6_urllist=`cat /usr/share/wechatpush/api/ipv6.list` 2>/dev/null
 	User_Agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Safari/537.36 Edg/112.0.1722.58"
 	[ -z "$get_ipv4_mode" ] && get_ipv4_mode=0
 	[ -z "$get_ipv6_mode" ] && get_ipv6_mode=0
@@ -176,6 +174,19 @@ function enable_detection(){
 	done
 }
 
+# Retry the first three available entries after an automatic refresh.
+function get_refreshed_host_ip() {
+	local lookup="$1" list="$2" result attempt=1
+	local lines
+	lines=$(printf '%s\n' "$list" | wc -l)
+	while [ "$attempt" -le "$lines" ] && [ "$attempt" -le 3 ]; do
+		result=$("$lookup" "$attempt")
+		[ -z "$(printf '%s' "$result" | jq -r '.IP // empty')" ] || break
+		attempt=$((attempt + 1))
+	done
+	printf '%s\n' "$result"
+}
+
 # 获取 ip
 function getip(){
 	[ ! "$1" ] && return
@@ -188,6 +199,8 @@ function getip(){
 
 	# 从 URL 获取 IPv4
 	elif [ $1 == "hostipv4" ] ;then
+		local ipv4_urllist
+		ipv4_urllist=$(cat /usr/share/wechatpush/api/ipv4.list 2>/dev/null) || ipv4_urllist=""
 		local url_number=`echo "$ipv4_urllist"|wc -l`
 		local rand_number=`rand 1 $url_number`
 		function get_hostipv4()
@@ -201,8 +214,11 @@ function getip(){
 		local hostIP=`get_hostipv4 ${rand_number}`
 		[ -z `echo $hostIP|jq -r '.IP'` ] && local rand_number=`expr $rand_number + 1` && [ $rand_number -gt $url_number ] && local rand_number=1;[ -z `echo $hostIP|jq -r '.IP'` ] && local hostIP=`get_hostipv4 ${rand_number}`
 		[ -z `echo $hostIP|jq -r '.IP'` ] && local rand_number=`expr $rand_number + 1` && [ $rand_number -gt $url_number ] && local rand_number=1;[ -z `echo $hostIP|jq -r '.IP'` ] && local hostIP=`get_hostipv4 ${rand_number}`
-		[ -n "$list_auto_up" ] && [ "$list_auto_up" -eq "1" ] && [ -z `echo $hostIP|jq -r '.IP'` ] && /usr/libexec/wechatpush-call "auto_update_ip_list" "ipv4"
-		[ -z `echo $hostIP|jq -r '.IP'` ] && ipv4_urllist=`cat /usr/share/wechatpush/api/ipv4.list` 2>/dev/null
+		if [ "$auto_update_ip_list" = "1" ] && [ -z "$(printf '%s' "$hostIP" | jq -r '.IP')" ] &&
+		   /usr/libexec/wechatpush-call auto_update_ip_list ipv4; then
+			ipv4_urllist=$(cat /usr/share/wechatpush/api/ipv4.list 2>/dev/null) &&
+				hostIP=$(get_refreshed_host_ip get_hostipv4 "$ipv4_urllist")
+		fi
 		echo $hostIP
 
 	# 从接口获取 IPv6
@@ -213,6 +229,8 @@ function getip(){
 
 	# 从 URL 获取 IPv6
 	elif [ $1 == "hostipv6" ] ;then
+		local ipv6_urllist
+		ipv6_urllist=$(cat /usr/share/wechatpush/api/ipv6.list 2>/dev/null) || ipv6_urllist=""
 		local urlv6_number=`echo "$ipv6_urllist"|wc -l`
 		local rand_numberv6=`rand 1 $urlv6_number`
 		function get_hostipv6()
@@ -226,8 +244,11 @@ function getip(){
 		local hostIPv6=`get_hostipv6 ${rand_numberv6}`
 		[ -z `echo $hostIPv6|jq -r '.IP'` ] && local rand_numberv6=`expr $rand_numberv6 + 1` && [ $rand_numberv6 -gt $urlv6_number ] && local rand_numberv6=1;[ -z `echo $hostIPv6|jq -r '.IP'` ] && local hostIPv6=`get_hostipv6 ${rand_numberv6}`
 		[ -z `echo $hostIPv6|jq -r '.IP'` ] && local rand_numberv6=`expr $rand_numberv6 + 1` && [ $rand_numberv6 -gt $urlv6_number ] && local rand_numberv6=1;[ -z `echo $hostIPv6|jq -r '.IP'` ] && local hostIPv6=`get_hostipv6 ${rand_numberv6}`
-		[ -n "$list_auto_up" ] && [ "$list_auto_up" -eq "1" ] && [ -z `echo $hostIP|jq -r '.IP'` ] && /usr/libexec/wechatpush-call "auto_update_ip_list" "ipv6"
-		[ -z `echo $hostIPv6|jq -r '.IP'` ] && ipv4_urllist=`cat /usr/share/wechatpush/api/ipv6.list` 2>/dev/null
+		if [ "$auto_update_ip_list" = "1" ] && [ -z "$(printf '%s' "$hostIPv6" | jq -r '.IP')" ] &&
+		   /usr/libexec/wechatpush-call auto_update_ip_list ipv6; then
+			ipv6_urllist=$(cat /usr/share/wechatpush/api/ipv6.list 2>/dev/null) &&
+				hostIPv6=$(get_refreshed_host_ip get_hostipv6 "$ipv6_urllist")
+		fi
 		echo $hostIPv6
 	fi
 }

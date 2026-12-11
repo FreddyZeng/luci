@@ -137,19 +137,25 @@ function diagnosticsData(interface, task)
 		return gateway
 	end
 
-	local mArray = {}
-	local results = ""
-	local number = getInterfaceNumber(interface)
-
 	local uci = require "luci.model.uci".cursor(nil, "/var/state")
 	local nw = require "luci.model.network".init()
 	local i18n = require "luci.i18n"
 	local network = nw:get_network(interface)
-	local device = network and network:get_interface()
-	device = device:name()
+	local interface_device = network and network:get_interface()
+	local device = interface_device and interface_device:name()
 
 	luci.http.prepare_content("text/plain")
 	if device then
+		local number
+		if task == "check_rules" or task == "check_routes" then
+			number = getInterfaceNumber(interface)
+			if not number then
+				require("nixio").syslog("debug", "mwan3 diagnostics result=unavailable reason=missing_interface_config")
+				luci.http.write(i18n.translatef("No mwan3 configuration for interface %s found.", interface))
+				return
+			end
+		end
+
 		if task == "ping_gateway" then
 			local gateway = get_gateway(interface)
 			if gateway ~= nil then
@@ -160,15 +166,18 @@ function diagnosticsData(interface, task)
 			end
 		elseif task == "ping_trackips" then
 			local trackips = uci:get("mwan3", interface, "track_ip")
-			if #trackips > 0 then
-				for i in pairs(trackips) do
-					diag_command("ping -I %s -c 5 -W 1 %s 2>&1", device, trackips[i])
+			if type(trackips) == "string" and trackips ~= "" then
+				trackips = { trackips }
+			end
+			if type(trackips) == "table" and #trackips > 0 then
+				for _, address in ipairs(trackips) do
+					diag_command("ping -I %s -c 5 -W 1 %s 2>&1", device, address)
 				end
 			else
+				require("nixio").syslog("debug", "mwan3 diagnostics result=unavailable reason=missing_track_ip")
 				luci.http.write(i18n.translatef("No tracking Hosts for interface %s defined.", interface))
 			end
 		elseif task == "check_rules" then
-			local number = getInterfaceNumber(interface)
 			local iif = 1000 + number
 			local fwmark = 2000 + number
 			local iif_rule  = sys.exec(string.format("ip rule | grep %d", iif))
@@ -190,7 +199,6 @@ function diagnosticsData(interface, task)
 				luci.http.write(i18n.translatef("Missing both IP rules for interface %s", interface))
 			end
 		elseif task == "check_routes" then
-			local number = getInterfaceNumber(interface)
 			local routeTable = sys.exec(string.format("ip route list table %s", number))
 			if routeTable ~= "" then
 				luci.http.write(i18n.translatef("Routing table %s for interface %s found", number, interface))
@@ -209,6 +217,8 @@ function diagnosticsData(interface, task)
 			luci.http.write("Unknown task")
 		end
 	else
+		local reason = network and "missing_device" or "missing_network"
+		require("nixio").syslog("debug", "mwan3 diagnostics result=unavailable reason=" .. reason)
 		luci.http.write(string.format("Unable to perform diagnostic tests on %s.", interface))
 		luci.http.write("\n")
 		luci.http.write("There is no physical or virtual device associated with this interface.")

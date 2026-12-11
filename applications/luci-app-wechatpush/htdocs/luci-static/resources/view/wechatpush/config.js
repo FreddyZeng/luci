@@ -270,6 +270,8 @@ return view.extend({
 			return fs.exec('/usr/libexec/wechatpush-call', ['down_oui']).then(function (res) {
 				if (res.code === 2) {
 					_this.description = _('Database is up to date, skipping update');
+				} else {
+					_this.description = res.code === 0 ? '' : _('Update failed');
 				}
 				return _this.map.reset();
 			}).catch(function (err) {
@@ -322,16 +324,16 @@ return view.extend({
 		o.optional = false;
 		o.rows = 8;
 		o.wrap = 'oft';
-		o.cfgvalue = function (section_id) {
+		o.load = function () {
 			return fs.trimmed('/usr/share/wechatpush/api/ipv4.list');
 		};
 		o.write = function (section_id, formvalue) {
-			return this.cfgvalue(section_id).then(function (value) {
-				if (value == formvalue) {
-					return
-				}
-				return fs.write('/usr/share/wechatpush/api/ipv4.list', formvalue.trim().replace(/\r\n/g, '\n') + '\n');
-			});
+			var value = formvalue.trim().replace(/\r\n/g, '\n');
+			// Compare the loaded form value. A background refresh may
+			// have already replaced the file while this form was open.
+			if (value === this.cfgvalue(section_id))
+				return;
+			return fs.write('/usr/share/wechatpush/api/ipv4.list', value + '\n');
 		};
 		o.description = _('Access a random address from the list above,URLs in the list are specific to Chinese websites. If you need to use this feature, please replace the URLs with the ones available to you.<br/>Please use the 「Save」 button in the text box.');
 
@@ -342,7 +344,7 @@ return view.extend({
 			return fs.exec('/usr/libexec/wechatpush-call', ['update_ip_list', 'ipv4']).then(function (res) {
 				if (res.code === 0)
 					_this.description = _('Update successful');
-				else if (res.code === 1)
+				else
 					_this.description = _('Update failed');
 				return _this.map.reset();
 			}).catch(function (err) {
@@ -373,16 +375,16 @@ return view.extend({
 		o.optional = false;
 		o.rows = 8;
 		o.wrap = 'oft';
-		o.cfgvalue = function (section_id) {
+		o.load = function () {
 			return fs.trimmed('/usr/share/wechatpush/api/ipv6.list');
 		};
 		o.write = function (section_id, formvalue) {
-			return this.cfgvalue(section_id).then(function (value) {
-				if (value == formvalue) {
-					return
-				}
-				return fs.write('/usr/share/wechatpush/api/ipv6.list', formvalue.trim().replace(/\r\n/g, '\n') + '\n');
-			});
+			var value = formvalue.trim().replace(/\r\n/g, '\n');
+			// Compare the loaded form value. A background refresh may
+			// have already replaced the file while this form was open.
+			if (value === this.cfgvalue(section_id))
+				return;
+			return fs.write('/usr/share/wechatpush/api/ipv6.list', value + '\n');
 		};
 		o.description = _('Access a random address from the list above,URLs in the list are specific to Chinese websites. If you need to use this feature, please replace the URLs with the ones available to you.<br/>Please use the 「Save」 button in the text box.');
 
@@ -393,7 +395,7 @@ return view.extend({
 			return fs.exec('/usr/libexec/wechatpush-call', ['update_ip_list', 'ipv6']).then(function (res) {
 				if (res.code === 0)
 					_this.description = _('Update successful');
-				else if (res.code === 1)
+				else
 					_this.description = _('Update failed');
 				return _this.map.reset();
 			}).catch(function (err) {
