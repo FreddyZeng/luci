@@ -155,7 +155,7 @@ function action_translations(lang)
 		http.header("Cache-Control", "no-cache")
 		http.header("ETag", etag)
 		http.status(304, "Not Modified")
-		http.write("")
+		http.close()
 		return
 	end
 

@@ -1002,7 +1002,7 @@ start_server() {
 				printf '%s\n' '#!/bin/sh' > "$FWI"
 				chmod +x "$FWI"
 			fi
-			cat >> "$FWI" <<-'EOF'
+			grep -Fq 'server.iptables' "$FWI" 2>/dev/null || cat >> "$FWI" <<-'EOF'
 				(
 					[ -s /var/etc/ssrplus/server.iptables ] || exit 0
 					mkdir -p /var/lock 2>/dev/null

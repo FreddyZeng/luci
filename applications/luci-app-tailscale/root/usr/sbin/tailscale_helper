@@ -4,6 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 LOCK_FILE="/var/lock/tailscale.lock"
+EXIT_NODE_FW_STATE="/etc/tailscale/exit_node_fw_state"
+exit_node_fw_state_created=0
 mkdir -p /var/lock 2>/dev/null
 exec 9>"$LOCK_FILE"
 flock -xn 9 2>/dev/null || exit 0
@@ -13,6 +15,7 @@ revert_exit() {
 	uci -q revert dhcp
 	uci -q revert network
 	uci -q revert firewall
+	[ "$exit_node_fw_state_created" = "1" ] && rm -f "$EXIT_NODE_FW_STATE"
 	exit 1
 }
 
@@ -131,13 +134,51 @@ fi
 
 # Configure exit node firewall rules
 if [ -n "$EXIT_NODE" ]; then
-	uci set firewall.@defaults[0].forward='REJECT' || revert_exit "Failed to set default forward policy to REJECT."
+	prev_default_forward=$(uci -q get firewall.@defaults[0].forward)
 	index=$(uci -q show firewall | awk -F'[][]' '
 		/^firewall\.@forwarding\[[0-9]+\]\.src='\''lan'\''$/ { lan[$2] = 1 }
 		/^firewall\.@forwarding\[[0-9]+\]\.dest='\''wan'\''$/ { wan[$2] = 1 }
 		END { for (idx in lan) if (idx in wan) { print idx; exit } }
 	')
+	prev_lan_wan_enabled=""
 	if [ -n "$index" ]; then
+		prev_lan_wan_enabled=$(uci -q get "firewall.@forwarding[$index].enabled")
+	fi
+
+	need_default_forward=0
+	[ "$prev_default_forward" != "REJECT" ] && need_default_forward=1
+	need_lan_wan_enabled=0
+	[ -n "$index" ] && [ "$prev_lan_wan_enabled" != "0" ] && need_lan_wan_enabled=1
+
+	if [ ! -f "$EXIT_NODE_FW_STATE" ] && { [ "$need_default_forward" = "1" ] || [ "$need_lan_wan_enabled" = "1" ]; }; then
+		mkdir -p "$(dirname "$EXIT_NODE_FW_STATE")" || revert_exit "Failed to create exit node state directory."
+		fw_state_tmp="${EXIT_NODE_FW_STATE}.tmp.$$"
+		{
+			if [ "$need_default_forward" = "1" ]; then
+				printf 'default_forward_set=1\n'
+				printf 'default_forward_prev=%s\n' "$prev_default_forward"
+			else
+				printf 'default_forward_set=0\n'
+				printf 'default_forward_prev=\n'
+			fi
+			if [ "$need_lan_wan_enabled" = "1" ]; then
+				printf 'lan_wan_enabled_set=1\n'
+				printf 'lan_wan_enabled_prev=%s\n' "$prev_lan_wan_enabled"
+			else
+				printf 'lan_wan_enabled_set=0\n'
+				printf 'lan_wan_enabled_prev=\n'
+			fi
+		} > "$fw_state_tmp" && mv -f "$fw_state_tmp" "$EXIT_NODE_FW_STATE" || {
+			rm -f "$fw_state_tmp"
+			revert_exit "Failed to save exit node firewall state."
+		}
+		exit_node_fw_state_created=1
+	fi
+
+	if [ "$need_default_forward" = "1" ]; then
+		uci set firewall.@defaults[0].forward='REJECT' || revert_exit "Failed to set default forward policy to REJECT."
+	fi
+	if [ "$need_lan_wan_enabled" = "1" ]; then
 		uci set "firewall.@forwarding[$index].enabled=0" || revert_exit "Failed to disable forwarding rule."
 	fi
 fi

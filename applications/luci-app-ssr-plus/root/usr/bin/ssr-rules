@@ -830,7 +830,7 @@ done
 lock_rules || exit 1
 case "$operation" in
 	f) udp_remove && flush_r; exit $? ;;
-	x) udp_remove; exit $? ;;
+	x) udp_remove; rc=$?; [ -s "$TCP_RULES" ] || proxy_connmark_remove; exit "$rc" ;;
 	R) reload_rules; exit $? ;;
 	H) udp_healthy; exit $? ;;
 	P) retry_tcp_invalidation; exit $? ;;
